@@ -6,6 +6,7 @@
 *.pdb
 
 # IDE
+.vs/
 .vscode/
 .idea/
 *.swp
@@ -24,6 +25,9 @@ Thumbs.db
 # Logs
 *.log
 logs/
+cargo_err.txt
+test_output.txt
+report.json
 
 # Environment
 .env
