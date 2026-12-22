@@ -34,23 +34,55 @@ export const envValidationSchema = Joi.object({
     then: Joi.optional(),
     otherwise: Joi.string().required(),
   }),
-  POSTGRES_SYNC: Joi.string().valid('true', 'false').default('false'),
+  POSTGRES_SYNC: Joi.string()
+    .valid('true', 'false')
+    .default('false')
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.string().valid('false').messages({
+        'any.only': 'POSTGRES_SYNC must be false in production',
+      }),
+    }),
   POSTGRES_LOAD: Joi.string().valid('true', 'false').default('true'),
 
+  // Database TLS
+  DATABASE_CA_CERT: Joi.string().optional().allow(''),
+  DATABASE_SSL_INSECURE: Joi.boolean().default(false).when('NODE_ENV', {
+    is: 'production',
+    then: Joi.boolean().valid(false).messages({
+      'any.only': 'DATABASE_SSL_INSECURE cannot be enabled in production',
+    }),
+  }),
+
   // JWT
-  JWT_SECRET: Joi.string().min(16).required(),
-  JWT_TOKEN_AUDIENCE: Joi.string().required(),
-  JWT_TOKEN_ISSUER: Joi.string().required(),
-  JWT_ACCESS_TOKEN_TTL: Joi.number().integer().positive().default(360),
-  JWT_REFRESH_TOKEN_TTL: Joi.number().integer().positive().default(7776000),
+  JWT_SECRET: Joi.string().min(32).required(),
+  JWT_TOKEN_AUDIENCE: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().min(1).required(),
+    otherwise: Joi.string().optional().allow(''),
+  }),
+  JWT_TOKEN_ISSUER: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().min(1).required(),
+    otherwise: Joi.string().optional().allow(''),
+  }),
+  JWT_ACCESS_TOKEN_TTL: Joi.number().integer().min(60).max(86400).default(900),
+  JWT_REFRESH_TOKEN_TTL: Joi.number()
+    .integer()
+    .min(3600)
+    .max(2592000)
+    .default(604800),
 
   // Email verification
   VERIFICATION_TOKEN_TTL_HOURS: Joi.number().integer().positive().default(24),
 
-  // RBAC (issue #632): global kill-switch for the RbacGuard. When set to
-  // `false` every route behaves as public (legacy posture) — useful for a
-  // staged rollout / rollback without code changes. Defaults to enabled.
-  RBAC_ENABLED: Joi.boolean().default(true),
+  // RBAC (issue #632): global kill-switch for the RbacGuard.
+  RBAC_ENABLED: Joi.boolean().default(true).when('NODE_ENV', {
+    is: 'production',
+    then: Joi.boolean().valid(true).messages({
+      'any.only': 'RBAC_ENABLED cannot be disabled in production',
+    }),
+  }),
 
   // Application
   APP_URL: Joi.string().uri().default('http://localhost:3000'),
@@ -63,8 +95,29 @@ export const envValidationSchema = Joi.object({
   UPLOAD_S3_ACCESS_KEY_ID: Joi.string().optional().allow(''),
   UPLOAD_S3_SECRET_ACCESS_KEY: Joi.string().optional().allow(''),
 
-  // Redis (issue #647): sliding-window rate limiter. Empty REDIS_URL uses
-  // in-process memory so tests and local boots still work.
+  // Mail
+  MAIL_HOST: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().min(1).required(),
+    otherwise: Joi.string().optional().allow(''),
+  }),
+  MAIL_PORT: Joi.number().integer().min(1).max(65535).when('NODE_ENV', {
+    is: 'production',
+    then: Joi.number().integer().min(1).max(65535).required(),
+    otherwise: Joi.number().integer().min(1).max(65535).optional(),
+  }),
+  SMTP_USERNAME: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().min(1).required(),
+    otherwise: Joi.string().optional().allow(''),
+  }),
+  SMTP_PASSWORD: Joi.string().when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().min(1).required(),
+    otherwise: Joi.string().optional().allow(''),
+  }),
+
+  // Redis (issue #647): sliding-window rate limiter.
   REDIS_URL: Joi.string().uri().optional().allow(''),
   RATE_LIMIT_ENABLED: Joi.boolean().default(true),
   RATE_LIMIT_WINDOW_MS: Joi.number()
@@ -87,12 +140,7 @@ export const envValidationSchema = Joi.object({
     .default(60000),
   RATE_LIMIT_ABUSE_FACTOR: Joi.number().min(0.1).max(1).default(0.5),
 
-  // Envelope encryption (issue #631): the master Key Encryption Key (KEK)
-  // that wraps per-user Data Encryption Keys. Provide either the raw
-  // base64-encoded 32-byte key or a URL that returns { "key": "<base64>" }.
-  // ENCRYPTION_KEK_PREVIOUS_BASE64 is the decrypt-only fallback used during
-  // key rotation. Production boots require a KEK; development/test may omit
-  // it (CryptoProvider falls back to transparent plaintext mode).
+  // Envelope encryption (issue #631)
   ENCRYPTION_KEK_BASE64: Joi.string().optional().allow(''),
   ENCRYPTION_KEK_PREVIOUS_BASE64: Joi.string().optional().allow(''),
   ENCRYPTION_KEK_URL: Joi.string().uri().optional().allow(''),
