@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSession } from '@/lib/auth/session';
+import { requireAuth } from '@/lib/session';
 import { buildInitializeSplitTx } from '@/lib/contracts/remittance-split';
 import { PercentagesSchema, StellarAddressSchema } from '@/lib/validation/percentages';
 import { createValidationError } from '@/lib/errors/api-errors';
 
 export async function POST(request: NextRequest) {
   try {
-    // 1. Verify authentication
-    const session = await getSession(request);
-    
-    if (!session || !session.authenticated || !session.address) {
+    // 1. Verify authentication from the sealed session cookie only
+    let sessionAddress: string;
+    try {
+      ({ address: sessionAddress } = await requireAuth());
+    } catch {
       return NextResponse.json(
         { success: false, error: 'Unauthorized' },
         { status: 401 }
@@ -17,7 +18,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Validate session address
-    const sessionValidation = StellarAddressSchema.safeParse(session.address);
+    const sessionValidation = StellarAddressSchema.safeParse(sessionAddress);
     if (!sessionValidation.success) {
       return createValidationError('Invalid session address', sessionValidation.error.flatten().fieldErrors);
     }
@@ -48,7 +49,7 @@ export async function POST(request: NextRequest) {
 
     // 4. Build transaction using session address as owner
     const txResult = await buildInitializeSplitTx(
-      session.address,
+      sessionAddress,
       { spending, savings, bills, insurance },
       { simulate: true } // Include simulation for cost estimation
     );

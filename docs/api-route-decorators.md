@@ -14,14 +14,13 @@ is not covered here.
 **File:** `lib/auth.ts:47`
 
 Wraps a handler so it only runs for an authenticated request, and hands the
-handler the caller's Stellar address. It accepts, in order:
+handler the caller's Stellar address. The address comes only from the sealed
+`iron-session` cookie (`getSession()` in `lib/session.ts`). Client-supplied
+identity headers and `Authorization: Bearer <AUTH_SECRET>` are not accepted as
+a caller identity.
 
-1. `Authorization: Bearer <AUTH_SECRET>` (service-to-service calls)
-2. `x-user` / `x-stellar-public-key` headers (used in tests/tooling)
-3. The `iron-session` cookie session (normal browser requests)
-
-If none match, it returns a `401` via `unauthorizedResponse()` — the handler
-body never runs.
+If no valid session exists, it returns a `401` via `unauthorizedResponse()` —
+the handler body never runs.
 
 **Use it when:** the route must only be reachable by a signed-in wallet
 address, and the handler needs that address.
@@ -42,7 +41,8 @@ Real call sites: `app/api/split/route.ts`, `app/api/goals/route.ts`,
 
 > There is a second, unused `withAuth`/`compose` pair in
 > `lib/auth/middleware.ts:133,157`. Nothing in `app/api` imports them — prefer
-> the `lib/auth.ts` version above for new routes.
+> the `lib/auth.ts` version above for new routes. Both use the sealed session
+> cookie only.
 
 ## `validatedRoute` — parse and validate input with Zod
 
