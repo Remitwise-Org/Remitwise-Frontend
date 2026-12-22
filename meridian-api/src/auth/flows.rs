@@ -234,10 +234,13 @@ impl AuthService {
     /// A failure in either step rolls back the other, so callers never
     /// observe a partially-logged-out session.
     pub fn logout(&mut self, session_id: u64) -> Result<(), AuthError> {
-        let session = self
-            .sessions
-            .get(&session_id)
-            .ok_or(AuthError::SessionNotFound)?;
+        let (access_id, refresh_id) = {
+            let session = self
+                .sessions
+                .get(&session_id)
+                .ok_or(AuthError::SessionNotFound)?;
+            (session.tokens.access.id, session.tokens.refresh.id)
+        };
 
         // Snapshot both stores so we can roll back on failure.
         let token_snapshot = self.store.snapshot();
@@ -246,16 +249,16 @@ impl AuthService {
             .get(&session_id)
             .map(|s| s.superseded);
 
-        self.store.revoke(session.tokens.access.id);
-        self.store.revoke(session.tokens.refresh.id);
+        self.store.revoke(access_id);
+        self.store.revoke(refresh_id);
 
         if let Some(s) = self.sessions.get_mut(&session_id) {
             s.superseded = true;
         }
 
         // Validate that revocation succeeded — if not, roll back.
-        if !self.store.is_revoked(session.tokens.access.id)
-            || !self.store.is_revoked(session.tokens.refresh.id)
+        if !self.store.is_revoked(access_id)
+            || !self.store.is_revoked(refresh_id)
         {
             self.store.restore(token_snapshot);
             if let Some(superseded) = session_superseded {

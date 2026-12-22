@@ -25,14 +25,28 @@
 //!
 //! # Cursor encoding
 //!
-//! Cursors are encoded as: `[subject_len:u16][subject_bytes][timestamp:u64
-//! big-endian][id:u64 big-endian][checksum:u16]`
+//! Cursors are encoded as:
+//! `[version:u8 = 1][subject_len:u16 big-endian][subject_bytes][timestamp:u64 big-endian][id:u64 big-endian][issued_at:u64 big-endian][tag:32]`
 //!
-//! The checksum is a simple Fletcher-16 of the preceding bytes, which
-//! is sufficient to detect accidental corruption and casual tampering.
-//! A production implementation would use HMAC-SHA256.
+//! The 32-byte `tag` is an HMAC-SHA256 authentication tag computed over all
+//! preceding bytes using the server's integrity key. Decoding verifies the
+//! version byte, checks the tag in constant time, rejects future `issued_at`
+//! timestamps beyond the allowed clock skew, and enforces `max_age_secs`.
 
 use std::fmt;
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// Current binary cursor encoding version.
+pub const CURSOR_VERSION: u8 = 1;
+
+/// Length of the HMAC-SHA256 authentication tag in bytes.
+const HMAC_TAG_LEN: usize = 32;
+
+/// Maximum allowed forward clock skew for `issued_at` (seconds).
+pub const MAX_CLOCK_SKEW_SECS: u64 = 60;
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -52,7 +66,7 @@ pub const MIN_PAGE_SIZE: usize = 1;
 // ---------------------------------------------------------------------------
 
 /// An opaque pagination cursor that encodes the position, scope, and
-/// an integrity checksum.
+/// an HMAC-SHA256 integrity tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {
     /// The subject (user id) this cursor is bound to.
@@ -73,15 +87,18 @@ impl Cursor {
         }
     }
 
-    /// Encode the cursor into an opaque byte string.
+    /// Encode the cursor into an opaque, HMAC-SHA256-authenticated byte string.
     ///
-    /// The encoding includes a checksum to detect tampering.
-    pub fn encode(&self) -> Vec<u8> {
+    /// Layout: `[version:u8=1][subject_len:u16][subject][timestamp:u64][id:u64][issued_at:u64][tag:32]`.
+    pub fn encode(&self, key: &[u8], issued_at: u64) -> Vec<u8> {
         let subject_bytes = self.subject.as_bytes();
         let subject_len = subject_bytes.len() as u16;
 
-        let mut buf = Vec::with_capacity(2 + subject_bytes.len() + 8 + 8 + 2);
+        let payload_len = 1 + 2 + subject_bytes.len() + 8 + 8 + 8;
+        let mut buf = Vec::with_capacity(payload_len + HMAC_TAG_LEN);
 
+        // Version byte.
+        buf.push(CURSOR_VERSION);
         // Subject length (2 bytes, big-endian).
         buf.extend_from_slice(&subject_len.to_be_bytes());
         // Subject bytes.
@@ -90,59 +107,90 @@ impl Cursor {
         buf.extend_from_slice(&self.timestamp.to_be_bytes());
         // Id (8 bytes, big-endian).
         buf.extend_from_slice(&self.id.to_be_bytes());
+        // Issued-at timestamp (8 bytes, big-endian).
+        buf.extend_from_slice(&issued_at.to_be_bytes());
 
-        // Fletcher-16 checksum of all preceding bytes.
-        let checksum = fletcher16(&buf);
-        buf.extend_from_slice(&checksum.to_be_bytes());
+        // HMAC-SHA256 tag over all preceding bytes.
+        let mut mac =
+            HmacSha256::new_from_slice(key).expect("HMAC accepts keys of any length");
+        mac.update(&buf);
+        let tag = mac.finalize().into_bytes();
+        buf.extend_from_slice(&tag);
 
         buf
     }
 
-    /// Decode an opaque byte string back into a cursor.
+    /// Decode an opaque byte string back into a cursor, verifying its HMAC-SHA256
+    /// tag, version, clock skew, and `max_age_secs` expiry.
     ///
     /// # Errors
     ///
-    /// Returns [`PaginationError::CursorInvalid`] if the bytes are
-    /// malformed, the checksum fails, or the decoded cursor is
-    /// structurally invalid.
-    pub fn decode(data: &[u8]) -> Result<Self, PaginationError> {
-        // Minimum size: 2 (subject_len) + 0 (subject) + 8 (timestamp) + 8 (id) + 2 (checksum)
-        if data.len() < 20 {
+    /// - [`PaginationError::Tampered`] if the HMAC tag fails verification.
+    /// - [`PaginationError::Expired`] if `now.saturating_sub(issued_at) > max_age_secs`.
+    /// - [`PaginationError::CursorInvalid`] if the bytes are malformed, the version
+    ///   is unsupported, or `issued_at` is in the future beyond [`MAX_CLOCK_SKEW_SECS`].
+    pub fn decode(
+        data: &[u8],
+        key: &[u8],
+        now: u64,
+        max_age_secs: u64,
+    ) -> Result<Self, PaginationError> {
+        // Minimum size: 1 (version) + 2 (subject_len) + 0 (subject) + 8 (timestamp) + 8 (id) + 8 (issued_at) + 32 (tag)
+        if data.len() < 59 {
             return Err(PaginationError::CursorInvalid("cursor too short".into()));
         }
 
-        let (rest, checksum_bytes) = data.split_at(data.len() - 2);
-        let expected_checksum = u16::from_be_bytes([checksum_bytes[0], checksum_bytes[1]]);
-
-        // Verify checksum.
-        let actual_checksum = fletcher16(rest);
-        if actual_checksum != expected_checksum {
-            return Err(PaginationError::CursorInvalid(
-                "cursor checksum mismatch".into(),
-            ));
+        if data[0] != CURSOR_VERSION {
+            return Err(PaginationError::CursorInvalid(format!(
+                "unsupported cursor version: {}",
+                data[0]
+            )));
         }
 
+        let (payload, tag) = data.split_at(data.len() - HMAC_TAG_LEN);
+
+        let mut mac =
+            HmacSha256::new_from_slice(key).expect("HMAC accepts keys of any length");
+        mac.update(payload);
+        mac.verify_slice(tag)
+            .map_err(|_| PaginationError::Tampered("cursor HMAC verification failed".into()))?;
+
         // Parse subject length.
-        let subject_len = u16::from_be_bytes([rest[0], rest[1]]) as usize;
-        if rest.len() < 2 + subject_len + 16 {
+        let subject_len = u16::from_be_bytes([payload[1], payload[2]]) as usize;
+        if payload.len() != 1 + 2 + subject_len + 24 {
             return Err(PaginationError::CursorInvalid(
-                "cursor data truncated".into(),
+                "cursor data length mismatch".into(),
             ));
         }
 
         // Parse subject.
-        let subject_start = 2;
+        let subject_start = 3;
         let subject_end = subject_start + subject_len;
-        let subject = String::from_utf8(rest[subject_start..subject_end].to_vec())
+        let subject = String::from_utf8(payload[subject_start..subject_end].to_vec())
             .map_err(|e| PaginationError::CursorInvalid(format!("invalid utf8: {e}")))?;
 
-        // Parse timestamp.
+        // Parse timestamp, id, and issued_at.
         let ts_start = subject_end;
-        let timestamp = u64::from_be_bytes(rest[ts_start..ts_start + 8].try_into().unwrap());
-
-        // Parse id.
+        let timestamp = u64::from_be_bytes(payload[ts_start..ts_start + 8].try_into().unwrap());
         let id_start = ts_start + 8;
-        let id = u64::from_be_bytes(rest[id_start..id_start + 8].try_into().unwrap());
+        let id = u64::from_be_bytes(payload[id_start..id_start + 8].try_into().unwrap());
+        let issued_start = id_start + 8;
+        let issued_at =
+            u64::from_be_bytes(payload[issued_start..issued_start + 8].try_into().unwrap());
+
+        if issued_at > now.saturating_add(MAX_CLOCK_SKEW_SECS) {
+            return Err(PaginationError::CursorInvalid(
+                "cursor issued_at is in the future".into(),
+            ));
+        }
+
+        if now.saturating_sub(issued_at) > max_age_secs {
+            return Err(PaginationError::Expired {
+                issued_at,
+                now,
+                max_age_secs,
+            });
+        }
 
         Ok(Self {
             subject,
@@ -248,6 +296,14 @@ impl<T> Page<T> {
 pub enum PaginationError {
     /// The cursor is malformed, corrupted, or structurally invalid.
     CursorInvalid(String),
+    /// The cursor HMAC verification failed (wrong key or tampered bytes).
+    Tampered(String),
+    /// The cursor has exceeded its maximum allowed age.
+    Expired {
+        issued_at: u64,
+        now: u64,
+        max_age_secs: u64,
+    },
     /// The cursor was created for a different subject (scope violation).
     CursorScopeMismatch { expected: String, actual: String },
     /// The requested page size is outside the allowed range.
@@ -258,6 +314,15 @@ impl fmt::Display for PaginationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CursorInvalid(msg) => write!(f, "invalid cursor: {msg}"),
+            Self::Tampered(msg) => write!(f, "tampered cursor: {msg}"),
+            Self::Expired {
+                issued_at,
+                now,
+                max_age_secs,
+            } => write!(
+                f,
+                "cursor expired: issued_at={issued_at}, now={now}, max_age_secs={max_age_secs}"
+            ),
             Self::CursorScopeMismatch { expected, actual } => {
                 write!(
                     f,
@@ -382,28 +447,6 @@ pub fn compute_page<T: Clone>(
 }
 
 // ---------------------------------------------------------------------------
-// Fletcher-16 checksum
-// ---------------------------------------------------------------------------
-
-/// Compute a Fletcher-16 checksum over the input bytes.
-///
-/// This is a simple integrity check — not cryptographically secure.
-/// Sufficient to detect accidental corruption and casual tampering
-/// in a reference implementation.
-fn fletcher16(data: &[u8]) -> u16 {
-    let mut sum1: u16 = 0;
-    let mut sum2: u16 = 0;
-
-    for &byte in data {
-        sum1 = sum1.wrapping_add(byte as u16);
-        sum2 = sum2.wrapping_add(sum1);
-    }
-
-    // Fold into 16 bits.
-    (sum2 << 8) | sum1
-}
-
-// ---------------------------------------------------------------------------
 // Base-64 encoding (minimal, for cursor serialization)
 // ---------------------------------------------------------------------------
 
@@ -483,14 +526,19 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, PaginationError> {
 }
 
 /// Encode a cursor as a base-64 string (for HTTP headers, query params, etc.).
-pub fn encode_cursor_string(cursor: &Cursor) -> String {
-    base64_encode(&cursor.encode())
+pub fn encode_cursor_string(cursor: &Cursor, key: &[u8], issued_at: u64) -> String {
+    base64_encode(&cursor.encode(key, issued_at))
 }
 
-/// Decode a base-64 string back into a cursor.
-pub fn decode_cursor_string(encoded: &str) -> Result<Cursor, PaginationError> {
+/// Decode a base-64 string back into a cursor, verifying its HMAC-SHA256 tag and age.
+pub fn decode_cursor_string(
+    encoded: &str,
+    key: &[u8],
+    now: u64,
+    max_age_secs: u64,
+) -> Result<Cursor, PaginationError> {
     let bytes = base64_decode(encoded)?;
-    Cursor::decode(&bytes)
+    Cursor::decode(&bytes, key, now, max_age_secs)
 }
 
 // ---------------------------------------------------------------------------
@@ -501,51 +549,61 @@ pub fn decode_cursor_string(encoded: &str) -> Result<Cursor, PaginationError> {
 mod tests {
     use super::*;
 
+    const TEST_KEY: &[u8] = b"meridian-test-hmac-key-32-bytes!";
+    const TEST_NOW: u64 = 1_700_000_100;
+    const TEST_MAX_AGE: u64 = 3600;
+
     // -- Cursor encode/decode ------------------------------------------------
 
     #[test]
     fn cursor_roundtrip() {
         let cursor = Cursor::new("alice".into(), 1700000000, 42);
-        let encoded = cursor.encode();
-        let decoded = Cursor::decode(&encoded).unwrap();
+        let encoded = cursor.encode(TEST_KEY, TEST_NOW);
+        let decoded = Cursor::decode(&encoded, TEST_KEY, TEST_NOW, TEST_MAX_AGE).unwrap();
         assert_eq!(cursor, decoded);
     }
 
     #[test]
     fn cursor_base64_roundtrip() {
         let cursor = Cursor::new("bob".into(), 1700000000, 99);
-        let b64 = encode_cursor_string(&cursor);
-        let decoded = decode_cursor_string(&b64).unwrap();
+        let b64 = encode_cursor_string(&cursor, TEST_KEY, TEST_NOW);
+        let decoded = decode_cursor_string(&b64, TEST_KEY, TEST_NOW, TEST_MAX_AGE).unwrap();
         assert_eq!(cursor, decoded);
     }
 
     #[test]
     fn cursor_decode_empty_fails() {
-        assert!(Cursor::decode(&[]).is_err());
+        assert!(Cursor::decode(&[], TEST_KEY, TEST_NOW, TEST_MAX_AGE).is_err());
     }
 
     #[test]
     fn cursor_decode_too_short_fails() {
-        assert!(Cursor::decode(&[0; 10]).is_err());
+        assert!(Cursor::decode(&[0; 10], TEST_KEY, TEST_NOW, TEST_MAX_AGE).is_err());
     }
 
     #[test]
     fn cursor_decode_tampered_checksum_fails() {
         let cursor = Cursor::new("alice".into(), 100, 1);
-        let mut encoded = cursor.encode();
-        // Tamper with the last byte (part of checksum).
+        let mut encoded = cursor.encode(TEST_KEY, TEST_NOW);
+        // Tamper with the last byte (part of HMAC tag).
         let last = encoded.len() - 1;
-        encoded[last] = encoded[last].wrapping_add(1);
-        assert!(Cursor::decode(&encoded).is_err());
+        encoded[last] ^= 0x01;
+        assert!(matches!(
+            Cursor::decode(&encoded, TEST_KEY, TEST_NOW, TEST_MAX_AGE),
+            Err(PaginationError::Tampered(_))
+        ));
     }
 
     #[test]
     fn cursor_decode_tampered_subject_fails() {
         let cursor = Cursor::new("alice".into(), 100, 1);
-        let mut encoded = cursor.encode();
-        // Tamper with subject byte (after length prefix).
+        let mut encoded = cursor.encode(TEST_KEY, TEST_NOW);
+        // Tamper with subject byte (after version + length prefix).
         encoded[3] = b'z';
-        assert!(Cursor::decode(&encoded).is_err());
+        assert!(matches!(
+            Cursor::decode(&encoded, TEST_KEY, TEST_NOW, TEST_MAX_AGE),
+            Err(PaginationError::Tampered(_))
+        ));
     }
 
     #[test]
@@ -761,17 +819,85 @@ mod tests {
         }
     }
 
-    // -- Fletcher-16 --------------------------------------------------------
+    // -- HMAC-SHA256 & Expiry Security Tests --------------------------------
 
     #[test]
-    fn fletcher16_deterministic() {
-        let data = b"hello world";
-        assert_eq!(fletcher16(data), fletcher16(data));
+    fn wrong_key_is_rejected_as_tampered() {
+        let cursor = Cursor::new("alice".into(), 1700000000, 42);
+        let encoded = cursor.encode(b"key-a-secret", TEST_NOW);
+        assert!(matches!(
+            Cursor::decode(&encoded, b"key-b-secret", TEST_NOW, TEST_MAX_AGE),
+            Err(PaginationError::Tampered(_))
+        ));
     }
 
     #[test]
-    fn fletcher16_different_inputs() {
-        assert_ne!(fletcher16(b"hello"), fletcher16(b"world"));
+    fn single_bit_flip_anywhere_is_rejected() {
+        let cursor = Cursor::new("alice".into(), 1700000000, 42);
+        let encoded = cursor.encode(TEST_KEY, TEST_NOW);
+        for idx in 0..encoded.len() {
+            for bit in 0..8 {
+                let mut mutated = encoded.clone();
+                mutated[idx] ^= 1 << bit;
+                assert!(
+                    Cursor::decode(&mutated, TEST_KEY, TEST_NOW, TEST_MAX_AGE).is_err(),
+                    "bit flip at byte {idx} bit {bit} was not rejected"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn expired_cursor_returns_expired_error() {
+        let cursor = Cursor::new("alice".into(), 1700000000, 42);
+        let issued_at = 1_700_000_000;
+        let encoded = cursor.encode(TEST_KEY, issued_at);
+        let now = issued_at + TEST_MAX_AGE + 1;
+        assert!(matches!(
+            Cursor::decode(&encoded, TEST_KEY, now, TEST_MAX_AGE),
+            Err(PaginationError::Expired { .. })
+        ));
+    }
+
+    #[test]
+    fn future_issued_at_beyond_skew_is_rejected() {
+        let cursor = Cursor::new("alice".into(), 1700000000, 42);
+        let issued_at = TEST_NOW + MAX_CLOCK_SKEW_SECS + 1;
+        let encoded = cursor.encode(TEST_KEY, issued_at);
+        assert!(matches!(
+            Cursor::decode(&encoded, TEST_KEY, TEST_NOW, TEST_MAX_AGE),
+            Err(PaginationError::CursorInvalid(_))
+        ));
+    }
+
+    #[test]
+    fn version_mismatch_is_rejected() {
+        let cursor = Cursor::new("alice".into(), 1700000000, 42);
+        let mut encoded = cursor.encode(TEST_KEY, TEST_NOW);
+        encoded[0] = 2;
+        assert!(matches!(
+            Cursor::decode(&encoded, TEST_KEY, TEST_NOW, TEST_MAX_AGE),
+            Err(PaginationError::CursorInvalid(_))
+        ));
+    }
+
+    #[test]
+    fn roundtrip_property_over_varied_subjects_and_ids() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..64u64 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let subject = if i % 5 == 0 {
+                String::new()
+            } else {
+                format!("user-{seed:016x}-scope-{i}")
+            };
+            let cursor = Cursor::new(subject, seed, i.wrapping_mul(1_000_003));
+            let encoded = cursor.encode(TEST_KEY, TEST_NOW);
+            let decoded = Cursor::decode(&encoded, TEST_KEY, TEST_NOW, TEST_MAX_AGE).unwrap();
+            assert_eq!(cursor, decoded);
+        }
     }
 
     // -- Base64 -------------------------------------------------------------
@@ -800,17 +926,17 @@ mod tests {
 
     #[test]
     fn concurrent_cursor_generation_deterministic() {
-        // Two cursors from the same position produce the same encoding.
+        // Two cursors from the same position and issued_at produce the same encoding.
         let c1 = Cursor::new("alice".into(), 1700000000, 42);
         let c2 = Cursor::new("alice".into(), 1700000000, 42);
-        assert_eq!(c1.encode(), c2.encode());
+        assert_eq!(c1.encode(TEST_KEY, TEST_NOW), c2.encode(TEST_KEY, TEST_NOW));
     }
 
     #[test]
     fn different_positions_different_cursors() {
         let c1 = Cursor::new("alice".into(), 1700000000, 42);
         let c2 = Cursor::new("alice".into(), 1700000000, 43);
-        assert_ne!(c1.encode(), c2.encode());
+        assert_ne!(c1.encode(TEST_KEY, TEST_NOW), c2.encode(TEST_KEY, TEST_NOW));
     }
 
     // -- Large result set pagination -----------------------------------------
