@@ -176,7 +176,7 @@ Every interactive component must handle **all six** states. See
       [`docs/KEYBOARD_SHORTCUTS.md`](./KEYBOARD_SHORTCUTS.md).
 - [ ] **Reduced motion is respected**. New animations honor
       `prefers-reduced-motion`; see
-      [`docs/MOTION.md`](./MOTION.md) and `usePrefersReducedMotion.ts`.
+      [`docs/MOTION.md`](./MOTION.md) and `lib/hooks/usePrefersReducedMotion.ts`.
 
 ### 7. Internationalization (i18n)
 
