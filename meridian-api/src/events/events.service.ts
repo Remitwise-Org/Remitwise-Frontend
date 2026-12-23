@@ -1,11 +1,23 @@
 import {
+  Inject,
   Injectable,
   Logger,
-  OnModuleInit,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { hostname } from 'os';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, LessThan, FindOptionsWhere, IsNull, Not } from 'typeorm';
+import {
+  Repository,
+  LessThan,
+  LessThanOrEqual,
+  FindOptionsWhere,
+  IsNull,
+  Not,
+} from 'typeorm';
 import { createHash, randomBytes, createHmac } from 'crypto';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -13,16 +25,21 @@ import { LookupFunction } from 'node:net';
 import { AuditLog, AuditAction } from '../audit/audit-log.entity';
 import { AuditService } from '../audit/audit.service';
 import { Webhook } from './webhook.entity';
+import { WebhookDelivery } from './webhook-delivery.entity';
+import { EventCursor, CONTRACT_EVENT_STREAM } from './event-cursor.entity';
 import { LeaderboardProofService } from '../leaderboard/leaderboard-proof.service';
 import {
   hashLeaf as sha256Leaf,
   hashNode as sha256Node,
   verifyMerkleProof as verifySha256Proof,
 } from '../leaderboard/leaderboard-merkle';
-import { CryptoProvider } from 'src/crypto/providers/crypto.provider';
+import { CryptoProvider } from '../crypto/providers/crypto.provider';
 import { CorrelationIdStore } from '../common/correlation/correlation-id.store';
 import { CORRELATION_ID_RESPONSE_HEADER } from '../common/correlation/correlation-id.constants';
 import * as urlSafety from './url-safety';
+
+/** DI token for the Soroban RPC provider consumed by {@link EventsService}. */
+export const SOROBAN_RPC_PROVIDER = 'SOROBAN_RPC_PROVIDER';
 
 export interface ContractEvent {
   txHash: string;
@@ -53,9 +70,12 @@ type WebhookSecretResponse = Pick<
 > & { secret: string };
 
 @Injectable()
-export class EventsService implements OnModuleInit {
+export class EventsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(EventsService.name);
-  private lastPolledBlock: number = 0;
+  /** Identifies this replica in the poll lease. */
+  private readonly instanceId = `${hostname()}:${process.pid}`;
+  private cursorState: { lastLedger: number; pagingToken: string | null } | null =
+    null;
   private pollingInProgress = false;
   private provider: RpcProvider | null = null;
   private pollingInterval: ReturnType<typeof setInterval> | null = null;
@@ -65,30 +85,48 @@ export class EventsService implements OnModuleInit {
     private readonly leaderboardProofService: LeaderboardProofService,
     @InjectRepository(Webhook)
     private readonly webhookRepo: Repository<Webhook>,
+    @InjectRepository(WebhookDelivery)
+    private readonly deliveryRepo: Repository<WebhookDelivery>,
+    @InjectRepository(EventCursor)
+    private readonly cursorRepo: Repository<EventCursor>,
 
     // Envelope encryption (issue #631): webhook secrets are encrypted at
     // rest and only decrypted in-memory at delivery time.
     private readonly cryptoProvider: CryptoProvider,
     private readonly correlationIdStore: CorrelationIdStore,
-  ) {}
-
-  onModuleInit(): void {
-    this.startPolling();
+    private readonly configService: ConfigService,
+    @Optional()
+    @Inject(SOROBAN_RPC_PROVIDER)
+    provider: RpcProvider | null = null,
+  ) {
+    this.provider = provider;
   }
 
+  async onModuleInit(): Promise<void> {
+    await this.ensureCursorRow();
+    await this.loadCursor(true);
+    this.startPolling(this.pollIntervalMs);
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.stopPolling();
+    await this.releaseLease();
+  }
+
+  /** Test/override hook; production wiring injects the provider via DI. */
   setProvider(provider: RpcProvider): void {
     this.provider = provider;
   }
 
-  startPolling(intervalMs: number = 30_000): void {
+  startPolling(intervalMs: number = this.pollIntervalMs): void {
     if (this.pollingInterval) {
       clearInterval(this.pollingInterval);
     }
     this.pollingInterval = setInterval(
-      () => this.pollContractEvents(),
+      () => void this.pollContractEvents(),
       intervalMs,
     );
-    this.pollContractEvents();
+    void this.pollContractEvents();
   }
 
   stopPolling(): void {
@@ -116,11 +154,19 @@ export class EventsService implements OnModuleInit {
 
     this.pollingInProgress = true;
     try {
+      // Cross-replica guard (issue #1866): only the lease holder polls, so two
+      // replicas can never ingest the same range.
+      if (!(await this.acquireLease())) {
+        this.logger.debug('Another replica holds the event poll lease; skipping');
+        return;
+      }
+
       const provider = this.provider;
       const latestBlock = await provider.getLatestBlockNumber();
-      if (latestBlock <= this.lastPolledBlock) return;
+      const cursor = await this.loadCursor();
+      if (latestBlock <= cursor.lastLedger) return;
 
-      const fromBlock = this.lastPolledBlock + 1;
+      const fromBlock = cursor.lastLedger + 1;
       this.logger.log(
         `Polling events from block ${fromBlock} to ${latestBlock}`,
       );
@@ -128,6 +174,12 @@ export class EventsService implements OnModuleInit {
       const events = await provider.getEvents(fromBlock, latestBlock);
       for (const event of events) {
         try {
+          // Idempotent re-ingestion: the cursor advances after the range is
+          // ingested, so a crash in between re-delivers at most one range.
+          if (event.txHash && (await this.findByTxHash(event.txHash))) {
+            continue;
+          }
+
           const contribution = this.leaderboardProofService.extractContribution(event);
           const epochNumber = this.leaderboardProofService.getEpochNumberFromBlock(event.blockNumber);
 
@@ -152,14 +204,133 @@ export class EventsService implements OnModuleInit {
       }
 
       // Advance the cursor only after the whole range has been ingested.
-      this.lastPolledBlock = Math.max(this.lastPolledBlock, latestBlock);
+      await this.advanceCursor(latestBlock, cursor.pagingToken);
+      await this.processPendingDeliveries();
     } catch (err) {
       this.logger.error(
         `Polling failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
+      await this.releaseLease();
       this.pollingInProgress = false;
     }
+  }
+
+  // ── Ingestion cursor and lease (issue #1866) ─────────────────────────────
+
+  /** Creates the cursor row on first boot; a no-op afterwards. */
+  private async ensureCursorRow(): Promise<void> {
+    await this.cursorRepo
+      .createQueryBuilder()
+      .insert()
+      .into(EventCursor)
+      .values({
+        streamName: CONTRACT_EVENT_STREAM,
+        lastLedger: 0,
+        pagingToken: null,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+      })
+      .orIgnore()
+      .execute();
+  }
+
+  /**
+   * Reads the persisted cursor (once per process unless `force`). A restart
+   * resumes from the stored ledger instead of re-ingesting from genesis.
+   */
+  private async loadCursor(
+    force = false,
+  ): Promise<{ lastLedger: number; pagingToken: string | null }> {
+    if (!force && this.cursorState) return this.cursorState;
+
+    const row = await this.cursorRepo.findOne({
+      where: { streamName: CONTRACT_EVENT_STREAM },
+    });
+    this.cursorState = {
+      lastLedger: row?.lastLedger ?? 0,
+      pagingToken: row?.pagingToken ?? null,
+    };
+    return this.cursorState;
+  }
+
+  private async advanceCursor(
+    lastLedger: number,
+    pagingToken: string | null,
+  ): Promise<void> {
+    this.cursorState = { lastLedger, pagingToken };
+    await this.cursorRepo.update(
+      { streamName: CONTRACT_EVENT_STREAM },
+      { lastLedger, pagingToken },
+    );
+  }
+
+  /**
+   * Takes the poll lease with a single conditional UPDATE, so concurrent
+   * replicas cannot both win: the row is only claimed when the lease is free,
+   * expired, or already ours.
+   */
+  private async acquireLease(): Promise<boolean> {
+    const now = new Date();
+    const result = await this.cursorRepo
+      .createQueryBuilder()
+      .update(EventCursor)
+      .set({
+        leaseOwner: this.instanceId,
+        leaseExpiresAt: new Date(now.getTime() + this.leaseTtlMs),
+      })
+      .where('stream_name = :stream', { stream: CONTRACT_EVENT_STREAM })
+      .andWhere(
+        '(lease_owner IS NULL OR lease_expires_at < :now OR lease_owner = :owner)',
+        { now, owner: this.instanceId },
+      )
+      .execute();
+
+    return (result.affected ?? 0) > 0;
+  }
+
+  private async releaseLease(): Promise<void> {
+    try {
+      await this.cursorRepo.update(
+        { streamName: CONTRACT_EVENT_STREAM, leaseOwner: this.instanceId },
+        { leaseOwner: null, leaseExpiresAt: null },
+      );
+    } catch (err) {
+      this.logger.warn(
+        `Could not release the event poll lease: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  // ── Configuration ────────────────────────────────────────────────────────
+
+  private get pollIntervalMs(): number {
+    return this.numberFromConfig('EVENT_POLL_INTERVAL_MS', 30_000);
+  }
+
+  private get leaseTtlMs(): number {
+    return this.numberFromConfig('EVENT_POLL_LEASE_MS', 60_000);
+  }
+
+  private get maxDeliveryAttempts(): number {
+    return this.numberFromConfig('WEBHOOK_MAX_DELIVERY_ATTEMPTS', 5);
+  }
+
+  private get retryBaseMs(): number {
+    return this.numberFromConfig('WEBHOOK_RETRY_BASE_MS', 1_000);
+  }
+
+  private get retryMaxMs(): number {
+    return this.numberFromConfig('WEBHOOK_RETRY_MAX_MS', 60_000);
+  }
+
+  private get deliveriesPerTick(): number {
+    return this.numberFromConfig('WEBHOOK_DELIVERIES_PER_TICK', 20);
+  }
+
+  private numberFromConfig(key: string, fallback: number): number {
+    const parsed = Number(this.configService.get(key));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
   }
 
   async findAuditLogs(params: {
@@ -481,6 +652,33 @@ export class EventsService implements OnModuleInit {
     return { root, entries };
   }
 
+  private hashLeaf(value: string): string {
+    return this.simpleHash(value);
+  }
+
+  private hashNode(left: string, right: string): string {
+    return this.simpleHash(`${left}:${right}`);
+  }
+
+  private simpleHash(value: string): string {
+    let state = 0x811c9dc5;
+    let state2 = 0x811c9dc5;
+    for (let i = 0; i < value.length; i++) {
+      state ^= value.charCodeAt(i);
+      state = Math.imul(state, 0x01000193);
+      state2 ^= value.charCodeAt(i);
+      state2 = Math.imul(state2, 0x01000193);
+    }
+    const p1 = (state >>> 0).toString(16).padStart(8, '0');
+    const p2 = (state2 >>> 0).toString(16).padStart(8, '0');
+    return p1 + p2;
+  }
+
+  /**
+   * Queues one durable delivery per matching webhook (issue #1866). Attempts
+   * are then made by {@link processPendingDeliveries} on the retry schedule, so
+   * a slow or failing endpoint never blocks event ingestion.
+   */
   private async deliverWebhooks(
     event: ContractEvent,
     auditEntry: AuditLog,
@@ -511,68 +709,146 @@ export class EventsService implements OnModuleInit {
     for (const wh of webhooks) {
       if (wh.address && event.address && wh.address !== event.address) continue;
 
-      try {
-        const target = await urlSafety.resolveSafeCallbackUrl(wh.url);
-        // Resolve the signing secret: decrypt the envelope for new rows,
-        // fall back to the legacy plaintext column for pre-migration rows.
-        const secret = wh.encryptedData
-          ? await this.cryptoProvider.decrypt(wh.encryptedData)
-          : (wh.secret ?? '');
+      const payload = {
+        txHash: event.txHash,
+        contract: event.contract,
+        action: event.action,
+        blockNumber: event.blockNumber,
+        data: event.data || {},
+        auditId: auditEntry.id,
+        chainHash: auditEntry.chainHash,
+        timestamp: new Date().toISOString(),
+      };
 
-        const payload = JSON.stringify({
-          txHash: event.txHash,
-          contract: event.contract,
-          action: event.action,
-          blockNumber: event.blockNumber,
-          data: event.data || {},
-          auditId: auditEntry.id,
-          chainHash: auditEntry.chainHash,
-          timestamp: new Date().toISOString(),
-        });
-
-        const signature = createHmac('sha256', secret)
-          .update(payload)
-          .digest('hex');
-
-        const correlationId =
-          auditEntry.correlationId ?? this.correlationIdStore.get() ?? '';
-
-        const responseOk = await this.postWebhook(target, payload, {
-          'Content-Type': 'application/json',
-          'X-Webhook-Signature': signature,
-          'X-Webhook-Timestamp': Date.now().toString(),
-          [CORRELATION_ID_RESPONSE_HEADER]: correlationId,
-        });
-
-        if (responseOk) {
-          await this.webhookRepo.update(wh.id, {
-            lastTriggeredAt: new Date(),
-            failureCount: 0,
-          });
-        } else {
-          await this.webhookRepo.update(wh.id, {
-            failureCount: wh.failureCount + 1,
-            lastTriggeredAt: new Date(),
-          });
-          if (wh.failureCount + 1 >= 10) {
-            await this.webhookRepo.update(wh.id, { active: false });
-            this.logger.warn(
-              `Webhook ${wh.id} deactivated after ${wh.failureCount + 1} failures`,
-            );
-          }
-        }
-      } catch (err) {
-        this.logger.error(
-          `Webhook delivery failed for ${wh.id}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        await this.webhookRepo.update(wh.id, {
-          failureCount: wh.failureCount + 1,
-        });
-        if (wh.failureCount + 1 >= 10) {
-          await this.webhookRepo.update(wh.id, { active: false });
-        }
-      }
+      const delivery = this.deliveryRepo.create({
+        webhookId: wh.id,
+        payload,
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: new Date(),
+        lastError: null,
+      });
+      await this.deliveryRepo.save(delivery);
     }
+  }
+
+  /** Sends every pending delivery that is due, oldest first. */
+  async processPendingDeliveries(): Promise<void> {
+    const due = await this.deliveryRepo.find({
+      where: { status: 'pending', nextAttemptAt: LessThanOrEqual(new Date()) },
+      order: { nextAttemptAt: 'ASC' },
+      take: this.deliveriesPerTick,
+    });
+
+    for (const delivery of due) {
+      await this.attemptDelivery(delivery);
+    }
+  }
+
+  /** One delivery attempt; schedules a retry or records the terminal failure. */
+  async attemptDelivery(delivery: WebhookDelivery): Promise<void> {
+    const webhook = await this.webhookRepo.findOne({
+      where: { id: delivery.webhookId },
+    });
+    if (!webhook || !webhook.active) {
+      delivery.status = 'failed';
+      delivery.nextAttemptAt = null;
+      delivery.lastError = webhook ? 'webhook is inactive' : 'webhook no longer exists';
+      await this.deliveryRepo.save(delivery);
+      return;
+    }
+
+    try {
+      // Resolve the signing secret: decrypt the envelope for new rows,
+      // fall back to the legacy plaintext column for pre-migration rows.
+      const secret = webhook.encryptedData
+        ? await this.cryptoProvider.decrypt(webhook.encryptedData)
+        : (webhook.secret ?? '');
+
+      const body = JSON.stringify(delivery.payload);
+      const signature = createHmac('sha256', secret).update(body).digest('hex');
+
+      // Re-validated on every attempt and pinned to the resolved address, so a
+      // callback cannot be pointed at an internal host after registration.
+      const target = await urlSafety.resolveSafeCallbackUrl(webhook.url);
+      const responseOk = await this.postWebhook(target, body, {
+        'Content-Type': 'application/json',
+        'X-Webhook-Signature': signature,
+        'X-Webhook-Timestamp': Date.now().toString(),
+        [CORRELATION_ID_RESPONSE_HEADER]: this.correlationIdStore.get() ?? '',
+      });
+
+      if (!responseOk) {
+        throw new Error('Webhook responded with a non-2xx status');
+      }
+
+      delivery.attempts += 1;
+      delivery.status = 'delivered';
+      delivery.nextAttemptAt = null;
+      delivery.lastError = null;
+      await this.deliveryRepo.save(delivery);
+      await this.webhookRepo.update(webhook.id, {
+        lastTriggeredAt: new Date(),
+        failureCount: 0,
+      });
+    } catch (err) {
+      await this.scheduleDeliveryRetry(delivery, webhook, err);
+    }
+  }
+
+  /** Exponential backoff with jitter, capped at max attempts. */
+  private async scheduleDeliveryRetry(
+    delivery: WebhookDelivery,
+    webhook: Webhook,
+    err: unknown,
+  ): Promise<void> {
+    delivery.attempts += 1;
+    delivery.lastError = err instanceof Error ? err.message : String(err);
+
+    if (delivery.attempts >= this.maxDeliveryAttempts) {
+      delivery.status = 'failed';
+      delivery.nextAttemptAt = null;
+      await this.deliveryRepo.save(delivery);
+      await this.webhookRepo.update(webhook.id, {
+        failureCount: webhook.failureCount + 1,
+        lastTriggeredAt: new Date(),
+      });
+      await this.auditService.log({
+        entityName: 'WebhookDelivery',
+        entityId: delivery.id,
+        action: AuditAction.UPDATE,
+        newValues: {
+          status: 'failed',
+          attempts: delivery.attempts,
+          webhookId: webhook.id,
+          lastError: delivery.lastError,
+        },
+      });
+      this.logger.error(
+        `Webhook delivery ${delivery.id} permanently failed after ${delivery.attempts} attempts`,
+      );
+      return;
+    }
+
+    delivery.nextAttemptAt = new Date(
+      Date.now() + this.backoffDelayMs(delivery.attempts),
+    );
+    await this.deliveryRepo.save(delivery);
+    this.logger.warn(
+      `Webhook delivery ${delivery.id} failed (attempt ${delivery.attempts}); retrying at ${delivery.nextAttemptAt.toISOString()}`,
+    );
+  }
+
+  /**
+   * Delay before retry `attempt`: `base * 2^(attempt-1)`, capped at the
+   * configured maximum, plus up to 20% jitter to avoid synchronized retries.
+   */
+  backoffDelayMs(attempt: number): number {
+    const exponential = Math.min(
+      this.retryMaxMs,
+      this.retryBaseMs * 2 ** Math.max(0, attempt - 1),
+    );
+    return Math.floor(exponential + Math.random() * exponential * 0.2);
   }
 
   private async postWebhook(

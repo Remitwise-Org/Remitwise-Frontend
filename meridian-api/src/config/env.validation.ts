@@ -144,6 +144,39 @@ export const envValidationSchema = Joi.object({
   ENCRYPTION_KEK_BASE64: Joi.string().optional().allow(''),
   ENCRYPTION_KEK_PREVIOUS_BASE64: Joi.string().optional().allow(''),
   ENCRYPTION_KEK_URL: Joi.string().uri().optional().allow(''),
+
+  // Contract-event ingestion (issue #1866). Empty SOROBAN_RPC_URL falls back
+  // to the public testnet endpoint; empty EVENT_CONTRACT_IDS ingests every
+  // contract event the RPC server returns.
+  SOROBAN_RPC_URL: Joi.string().uri().optional().allow(''),
+  EVENT_CONTRACT_IDS: Joi.string().optional().allow(''),
+  EVENT_POLL_INTERVAL_MS: Joi.number()
+    .integer()
+    .min(1000)
+    .max(3600000)
+    .default(30000),
+  EVENT_POLL_LEASE_MS: Joi.number()
+    .integer()
+    .min(1000)
+    .max(600000)
+    .default(60000),
+
+  // Webhook delivery retries (issue #1866).
+  WEBHOOK_MAX_DELIVERY_ATTEMPTS: Joi.number()
+    .integer()
+    .min(1)
+    .max(20)
+    .default(5),
+  WEBHOOK_RETRY_BASE_MS: Joi.number()
+    .integer()
+    .min(100)
+    .max(60000)
+    .default(1000),
+  WEBHOOK_RETRY_MAX_MS: Joi.number()
+    .integer()
+    .min(1000)
+    .max(3600000)
+    .default(60000),
 }).custom((value, helpers) => {
   const hasKek =
     Boolean(value.ENCRYPTION_KEK_BASE64) || Boolean(value.ENCRYPTION_KEK_URL);
