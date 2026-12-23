@@ -1,47 +1,146 @@
-// Event Storage Service Implementation
+// Event Storage Service Implementation (Prisma-backed)
 
+import crypto from 'crypto';
+import { Prisma } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
 import { IEventStorageService } from './event-storage';
-import { EmergencyTransferEvent, EventFilters } from '@/types/emergency-transfer';
-import { EmergencyTransferEvent as EventModel } from '@/models/emergency-transfer-event';
+import {
+  EmergencyTransferEvent,
+  EventFilters,
+  ValidationResult,
+} from '@/types/emergency-transfer';
+import { EmergencyConfig } from '@/models/emergency-transfer-config';
 
-// Shared in-memory storage for demonstration across requests
-const sharedEventsMap: Map<string, EmergencyTransferEvent> = new Map();
+export interface ReserveEmergencyTransferParams {
+  userId: string;
+  recipientAddress: string;
+  amount: string;
+  assetCode: string;
+  assetIssuer?: string | null;
+  memo?: string | null;
+  fee?: string;
+  emergencyFeeApplied?: boolean;
+  transactionId?: string;
+  metadata?: Record<string, unknown>;
+  now?: Date;
+}
+
+export interface ReserveEmergencyTransferResult {
+  reserved: boolean;
+  event?: EmergencyTransferEvent;
+  validation: ValidationResult;
+}
+
+export function getUtcDayWindow(now: Date = new Date()): { start: Date; end: Date } {
+  const start = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0)
+  );
+  const end = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0, 0)
+  );
+  return { start, end };
+}
+
+export function getUtcMonthWindow(now: Date = new Date()): { start: Date; end: Date } {
+  const start = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0)
+  );
+  const end = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0, 0)
+  );
+  return { start, end };
+}
+
+// Per-user serialization queue so concurrent reservations for the same user
+// execute their check-and-insert transactions sequentially.
+const userReservationQueues = new Map<string, Promise<unknown>>();
+
+function serializeForUser<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = userReservationQueues.get(userId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const cleanup = next.then(
+    () => {
+      if (userReservationQueues.get(userId) === cleanup) {
+        userReservationQueues.delete(userId);
+      }
+    },
+    () => {
+      if (userReservationQueues.get(userId) === cleanup) {
+        userReservationQueues.delete(userId);
+      }
+    }
+  );
+  userReservationQueues.set(userId, cleanup);
+  return next;
+}
+
+function parseMetadata(raw: string | null | undefined): Record<string, any> | undefined {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+function mapRowToEvent(row: {
+  id: string;
+  userId: string;
+  recipientAddress: string;
+  amountStroops: bigint;
+  assetCode: string;
+  transactionId: string | null;
+  status: string;
+  metadata: string | null;
+  createdAt: Date;
+}): EmergencyTransferEvent {
+  return {
+    id: row.id,
+    userId: row.userId,
+    recipientAddress: row.recipientAddress,
+    amount: row.amountStroops.toString(),
+    assetCode: row.assetCode,
+    transactionId: row.transactionId ?? '',
+    timestamp: row.createdAt,
+    status: row.status as EmergencyTransferEvent['status'],
+    metadata: parseMetadata(row.metadata),
+  };
+}
 
 export class EventStorageService implements IEventStorageService {
-  // In production, this would use a real database connection
-  private get events() {
-    return sharedEventsMap;
-  }
-
   /**
-   * Stores emergency transfer event
+   * Stores emergency transfer event in Prisma
    */
   async storeEmergencyEvent(event: EmergencyTransferEvent): Promise<void> {
     try {
-      // Generate ID if not provided
       if (!event.id) {
         event.id = crypto.randomUUID();
       }
-
-      // Set timestamps
       if (!event.timestamp) {
         event.timestamp = new Date();
       }
 
-      // Validate required fields
       this.validateEvent(event);
 
-      // Store event (in production, this would be a database insert)
-      this.events.set(event.id, event);
+      const amountStroops = BigInt(event.amount);
 
-      // In production, this would execute:
-      // await db.query(
-      //   `INSERT INTO emergency_transfer_events 
-      //    (id, user_id, recipient_address, amount, asset_code, asset_issuer, 
-      //     transaction_id, memo, fee, emergency_fee_applied, status, created_at, updated_at, metadata)
-      //    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-      //   [event.id, event.userId, event.recipientAddress, event.amount, ...]
-      // );
+      await prisma.emergencyTransferEvent.create({
+        data: {
+          id: event.id,
+          userId: event.userId,
+          recipientAddress: event.recipientAddress,
+          amountStroops,
+          assetCode: event.assetCode,
+          assetIssuer: null,
+          transactionId: event.transactionId || null,
+          memo: null,
+          fee: '0',
+          emergencyFeeApplied: true,
+          status: event.status || 'pending',
+          metadata: event.metadata ? JSON.stringify(event.metadata) : null,
+          createdAt: event.timestamp,
+        },
+      });
     } catch (error) {
       throw new Error(`Failed to store emergency transfer event: ${error}`);
     }
@@ -52,49 +151,33 @@ export class EventStorageService implements IEventStorageService {
    */
   async getEmergencyEvents(filters: EventFilters): Promise<EmergencyTransferEvent[]> {
     try {
-      let results = Array.from(this.events.values());
+      const where: Prisma.EmergencyTransferEventWhereInput = {};
 
-      // Apply filters
       if (filters.userId) {
-        results = results.filter(e => e.userId === filters.userId);
+        where.userId = filters.userId;
       }
 
       if (filters.status) {
-        results = results.filter(e => e.status === filters.status);
+        where.status = filters.status;
       }
 
-      if (filters.startDate) {
-        results = results.filter(e => e.timestamp >= filters.startDate!);
+      if (filters.startDate || filters.endDate) {
+        where.createdAt = {};
+        if (filters.startDate) {
+          where.createdAt.gte = filters.startDate;
+        }
+        if (filters.endDate) {
+          where.createdAt.lte = filters.endDate;
+        }
       }
 
-      if (filters.endDate) {
-        results = results.filter(e => e.timestamp <= filters.endDate!);
-      }
+      const rows = await prisma.emergencyTransferEvent.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        ...(filters.limit ? { take: filters.limit } : {}),
+      });
 
-      // Sort by timestamp descending
-      results.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
-
-      // Apply limit
-      if (filters.limit) {
-        results = results.slice(0, filters.limit);
-      }
-
-      return results;
-
-      // In production, this would execute:
-      // const query = `
-      //   SELECT * FROM emergency_transfer_events
-      //   WHERE ($1::text IS NULL OR user_id = $1)
-      //   AND ($2::text IS NULL OR status = $2)
-      //   AND ($3::timestamp IS NULL OR created_at >= $3)
-      //   AND ($4::timestamp IS NULL OR created_at <= $4)
-      //   ORDER BY created_at DESC
-      //   LIMIT $5
-      // `;
-      // const result = await db.query(query, [
-      //   filters.userId, filters.status, filters.startDate, filters.endDate, filters.limit || 100
-      // ]);
-      // return result.rows.map(row => EventModel.fromDatabase(row));
+      return rows.map(mapRowToEvent);
     } catch (error) {
       throw new Error(`Failed to retrieve emergency transfer events: ${error}`);
     }
@@ -104,10 +187,10 @@ export class EventStorageService implements IEventStorageService {
    * Gets event by transaction ID
    */
   async getEventByTransactionId(transactionId: string): Promise<EmergencyTransferEvent | null> {
-    const event = Array.from(this.events.values()).find(
-      e => e.transactionId === transactionId
-    );
-    return event || null;
+    const row = await prisma.emergencyTransferEvent.findFirst({
+      where: { transactionId },
+    });
+    return row ? mapRowToEvent(row) : null;
   }
 
   /**
@@ -118,17 +201,26 @@ export class EventStorageService implements IEventStorageService {
     status: 'pending' | 'signed' | 'submitted' | 'failed',
     stellarTxHash?: string
   ): Promise<void> {
-    const event = await this.getEventByTransactionId(transactionId);
-    if (!event) {
+    const existing = await prisma.emergencyTransferEvent.findFirst({
+      where: { transactionId },
+    });
+    if (!existing) {
       throw new Error(`Event not found for transaction ID: ${transactionId}`);
     }
 
-    event.status = status;
+    let nextMetadata = existing.metadata;
     if (stellarTxHash) {
-      (event as any).stellarTxHash = stellarTxHash;
+      const parsed = parseMetadata(existing.metadata) ?? {};
+      nextMetadata = JSON.stringify({ ...parsed, stellarTxHash });
     }
 
-    this.events.set(event.id, event);
+    await prisma.emergencyTransferEvent.update({
+      where: { id: existing.id },
+      data: {
+        status,
+        metadata: nextMetadata,
+      },
+    });
   }
 
   /**
@@ -151,38 +243,174 @@ export class EventStorageService implements IEventStorageService {
   }
 
   /**
-   * Gets daily usage for a user
+   * Gets daily usage for a user over the current UTC day window (in stroops as string)
    */
-  async getDailyUsage(userId: string): Promise<string> {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+  async getDailyUsage(userId: string, now: Date = new Date()): Promise<string> {
+    const { start, end } = getUtcDayWindow(now);
 
-    const events = await this.getEmergencyEvents({
-      userId,
-      startDate: today,
-      status: 'submitted',
+    const aggregate = await prisma.emergencyTransferEvent.aggregate({
+      where: {
+        userId,
+        createdAt: {
+          gte: start,
+          lt: end,
+        },
+        status: {
+          not: 'failed',
+        },
+      },
+      _sum: {
+        amountStroops: true,
+      },
     });
 
-    const total = events.reduce((sum, event) => {
-      return sum + BigInt(event.amount);
-    }, BigInt(0));
-
+    const total = aggregate._sum.amountStroops ?? BigInt(0);
     return total.toString();
   }
 
   /**
-   * Gets monthly count for a user
+   * Gets monthly count for a user over the current UTC month window
    */
-  async getMonthlyCount(userId: string): Promise<number> {
-    const startOfMonth = new Date();
-    startOfMonth.setDate(1);
-    startOfMonth.setHours(0, 0, 0, 0);
+  async getMonthlyCount(userId: string, now: Date = new Date()): Promise<number> {
+    const { start, end } = getUtcMonthWindow(now);
 
-    const events = await this.getEmergencyEvents({
-      userId,
-      startDate: startOfMonth,
+    return prisma.emergencyTransferEvent.count({
+      where: {
+        userId,
+        createdAt: {
+          gte: start,
+          lt: end,
+        },
+        status: {
+          not: 'failed',
+        },
+      },
     });
+  }
 
-    return events.length;
+  /**
+   * Atomically validates limits and inserts a pending EmergencyTransferEvent
+   * inside prisma.$transaction, serialized per user so concurrent requests
+   * cannot both pass the last remaining allowance.
+   */
+  async reserveEmergencyTransfer(
+    params: ReserveEmergencyTransferParams,
+    config: EmergencyConfig
+  ): Promise<ReserveEmergencyTransferResult> {
+    return serializeForUser(params.userId, async () => {
+      return prisma.$transaction(async (tx) => {
+        const errors: string[] = [];
+
+        if (!config.enabled) {
+          errors.push('Emergency transfer feature is currently disabled');
+          return {
+            reserved: false,
+            validation: {
+              valid: false,
+              errors,
+              remainingLimits: {
+                dailyAmount: '0',
+                monthlyCount: 0,
+              },
+            },
+          };
+        }
+
+        const now = params.now ?? new Date();
+        const { start: dayStart, end: dayEnd } = getUtcDayWindow(now);
+        const { start: monthStart, end: monthEnd } = getUtcMonthWindow(now);
+
+        const requestAmount = BigInt(params.amount);
+        const maxPerTransfer = BigInt(config.maxAmountPerTransfer);
+        const maxDaily = BigInt(config.maxDailyAmount);
+
+        if (requestAmount > maxPerTransfer) {
+          errors.push(
+            `Amount exceeds maximum per-transfer limit of ${config.maxAmountPerTransfer}`
+          );
+        }
+
+        const dailyAgg = await tx.emergencyTransferEvent.aggregate({
+          where: {
+            userId: params.userId,
+            createdAt: { gte: dayStart, lt: dayEnd },
+            status: { not: 'failed' },
+          },
+          _sum: { amountStroops: true },
+        });
+
+        const dailyUsage = dailyAgg._sum.amountStroops ?? BigInt(0);
+        const remainingDaily = maxDaily - dailyUsage;
+
+        if (requestAmount > remainingDaily) {
+          errors.push(
+            `Amount exceeds remaining daily limit of ${remainingDaily.toString()}`
+          );
+        }
+
+        const monthlyCount = await tx.emergencyTransferEvent.count({
+          where: {
+            userId: params.userId,
+            createdAt: { gte: monthStart, lt: monthEnd },
+            status: { not: 'failed' },
+          },
+        });
+
+        const remainingMonthlyCount = config.maxMonthlyCount - monthlyCount;
+        if (remainingMonthlyCount <= 0) {
+          errors.push(
+            `Monthly emergency transfer limit of ${config.maxMonthlyCount} reached`
+          );
+        }
+
+        if (errors.length > 0) {
+          return {
+            reserved: false,
+            validation: {
+              valid: false,
+              errors,
+              remainingLimits: {
+                dailyAmount: remainingDaily.toString(),
+                monthlyCount: remainingMonthlyCount,
+              },
+            },
+          };
+        }
+
+        const id = crypto.randomUUID();
+        const transactionId = params.transactionId ?? crypto.randomUUID();
+
+        const created = await tx.emergencyTransferEvent.create({
+          data: {
+            id,
+            userId: params.userId,
+            recipientAddress: params.recipientAddress,
+            amountStroops: requestAmount,
+            assetCode: params.assetCode,
+            assetIssuer: params.assetIssuer ?? null,
+            transactionId,
+            memo: params.memo ?? null,
+            fee: params.fee ?? '0',
+            emergencyFeeApplied: params.emergencyFeeApplied ?? true,
+            status: 'pending',
+            metadata: params.metadata ? JSON.stringify(params.metadata) : null,
+            createdAt: now,
+          },
+        });
+
+        return {
+          reserved: true,
+          event: mapRowToEvent(created),
+          validation: {
+            valid: true,
+            errors: [],
+            remainingLimits: {
+              dailyAmount: (remainingDaily - requestAmount).toString(),
+              monthlyCount: remainingMonthlyCount - 1,
+            },
+          },
+        };
+      });
+    });
   }
 }

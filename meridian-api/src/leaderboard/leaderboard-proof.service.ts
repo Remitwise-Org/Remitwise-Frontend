@@ -5,14 +5,31 @@ import { AuditLog, AuditAction } from '../audit/audit-log.entity';
 import { LeaderboardEpoch } from './leaderboard-epoch.entity';
 import { ContractEvent } from '../events/events.service';
 import { CorrelationIdStore } from '../common/correlation/correlation-id.store';
+import {
+  LEADERBOARD_HASH_VERSION,
+  canonicalLeaf,
+  computeMerkleProof,
+  computeMerkleRoot,
+  verifyMerkleProof,
+  type MerkleProofBundle,
+} from './leaderboard-merkle';
 
 export interface ContributionExtraction {
   address: string | null;
   xp: number;
 }
 
+interface RankingRow {
+  address: string;
+  totalXp: number;
+  claimsSettled: number;
+  valuationsProvided: number;
+  governanceParticipations: number;
+}
+
 const EPOCH_START = new Date('2024-01-01T00:00:00Z').getTime();
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_RANKING_LIMIT = 100;
 
 function getEpochNumber(timestamp: number): number {
   return Math.floor((timestamp - EPOCH_START) / WEEK_MS) + 1;
@@ -57,6 +74,7 @@ export class LeaderboardProofService {
       epoch: epochNumber,
       merkleRoot: '',
       actionCount: 0,
+      hashVersion: LEADERBOARD_HASH_VERSION,
       startedAt,
       endedAt,
     });
@@ -68,20 +86,13 @@ export class LeaderboardProofService {
     const epoch = await this.epochRepo.findOne({ where: { epoch: epochNumber } });
     if (!epoch) return null;
 
-    const entries = await this.auditRepo.find({
-      where: {
-        action: AuditAction.CONTRACT_EVENT,
-        epochNumber,
-        chainHash: Not(IsNull()),
-      },
-      order: { id: 'ASC' },
-    });
-
-    const leaves = entries.map((e) => e.chainHash as string);
-    const root = this.computeMerkleRoot(leaves);
+    const entries = await this.getEpochEntries(epochNumber);
+    const rows = this.aggregateRankings(entries);
+    const root = computeMerkleRoot(this.buildLeaves(rows, epochNumber));
 
     epoch.merkleRoot = root;
     epoch.actionCount = entries.length;
+    epoch.hashVersion = LEADERBOARD_HASH_VERSION;
     epoch.endedAt = new Date();
     return this.epochRepo.save(epoch);
   }
@@ -93,94 +104,113 @@ export class LeaderboardProofService {
       return null;
     }
 
-    const participantEntries = await this.auditRepo.find({
-      where: {
-        action: AuditAction.CONTRACT_EVENT,
-        epochNumber: epoch,
-        participantAddress: address,
-        chainHash: Not(IsNull()),
-      },
-      order: { id: 'ASC' },
-    });
+    const allEntries = await this.getEpochEntries(epoch);
+    const participantEntries = allEntries.filter(
+      (entry) => entry.participantAddress === address,
+    );
 
-    const allEntries = await this.auditRepo.find({
-      where: {
-        action: AuditAction.CONTRACT_EVENT,
-        epochNumber: epoch,
-        chainHash: Not(IsNull()),
-      },
-      order: { id: 'ASC' },
-    });
+    if (participantEntries.length === 0) {
+      return null;
+    }
 
-    const leaves = allEntries
-      .map((e) => e.chainHash as string)
-      .filter(Boolean);
+    const rows = this.aggregateRankings(allEntries);
+    const leaves = this.buildLeaves(rows, epoch);
+    const row = rows.find((candidate) => candidate.address === address);
+    const leafIndex = row ? rows.indexOf(row) : -1;
+    const proof = leafIndex >= 0 ? computeMerkleProof(leaves, leafIndex) : null;
+    const root = await this.ensureEpochRoot(epochRecord, leaves, allEntries.length);
 
-    const mappedEntries = participantEntries.map((entry) => {
-      const leafIndex = leaves.indexOf(entry.chainHash as string);
-      const proof = leafIndex >= 0 ? this.computeProof(leaves, leafIndex) : null;
+    const verifiedProof: MerkleProofBundle | null =
+      proof && root
+        ? {
+            ...proof,
+            root,
+            verified: verifyMerkleProof(
+              canonicalLeaf(address, row?.totalXp ?? 0, epoch),
+              proof.proof,
+              root,
+              proof.leafIndex,
+            ),
+          }
+        : null;
 
-      return {
-        txHash: entry.txHash,
-        contract: entry.contract,
-        action: entry.contractAction,
-        blockNumber: entry.blockNumber,
-        xp: entry.contributionXp ?? 0,
-        proof,
-        rawEvent: entry.rawEvent,
-      };
-    });
+    const mappedEntries = participantEntries.map((entry) => ({
+      txHash: entry.txHash,
+      contract: entry.contract,
+      action: entry.contractAction,
+      blockNumber: entry.blockNumber,
+      xp: entry.contributionXp ?? 0,
+      proof: verifiedProof,
+      rawEvent: entry.rawEvent,
+    }));
 
-    const totalXp = mappedEntries.reduce((sum, e) => sum + e.xp, 0);
+    const totalXp = row?.totalXp ?? mappedEntries.reduce((sum, e) => sum + e.xp, 0);
 
     return {
       address,
       epoch,
-      root: epochRecord.merkleRoot,
+      root,
+      hashVersion: LEADERBOARD_HASH_VERSION,
       totalXp,
+      leaf: verifiedProof?.leaf ?? null,
+      proof: verifiedProof?.proof ?? [],
+      leafIndex: verifiedProof?.leafIndex ?? null,
+      leafVerified: verifiedProof?.verified ?? false,
       entries: mappedEntries,
     };
   }
 
-  async getRankings(epoch?: number): Promise<any[]> {
+  async getRankings(epoch?: number, limit = 50, offset = 0): Promise<any[]> {
     const targetEpoch = epoch ?? (await this.getLatestClosedEpoch())?.epoch;
     if (!targetEpoch) return [];
 
-    const entries = await this.auditRepo
-      .createQueryBuilder('audit')
-      .select('audit.participantAddress', 'address')
-      .addSelect('SUM(audit.contributionXp)', 'totalXp')
-      .addSelect('COUNT(CASE WHEN audit.contract = \'claims\' AND audit.contractAction = \'settled\' THEN 1 END)', 'claimsSettled')
-      .addSelect('COUNT(CASE WHEN audit.contract = \'oracle\' AND audit.contractAction = \'ValuationUpdated\' THEN 1 END)', 'valuationsProvided')
-      .addSelect('COUNT(CASE WHEN audit.contract = \'governance\' AND audit.contractAction = \'vote\' THEN 1 END)', 'governanceParticipations')
-      .where('audit.action = :action', { action: AuditAction.CONTRACT_EVENT })
-      .andWhere('audit.epochNumber = :epoch', { epoch: targetEpoch })
-      .andWhere('audit.participantAddress IS NOT NULL')
-      .andWhere('audit.contributionXp > :minXp', { minXp: 0 })
-      .groupBy('audit.participantAddress')
-      .orderBy('totalXp', 'DESC')
-      .limit(100)
-      .getRawMany();
+    const boundedLimit = Math.min(Math.max(Math.trunc(limit) || 0, 1), MAX_RANKING_LIMIT);
+    const boundedOffset = Math.max(Math.trunc(offset) || 0, 0);
 
-    const enriched = await Promise.all(
-      entries.map(async (row: any, index: number) => {
-        const proofResult = await this.getProof(row.address, targetEpoch);
-        const proof = proofResult?.entries[0]?.proof ?? null;
+    const epochRecord = await this.epochRepo.findOne({ where: { epoch: targetEpoch } });
+    const entries = await this.getEpochEntries(targetEpoch);
+    const rows = this.aggregateRankings(entries);
+    const leaves = this.buildLeaves(rows, targetEpoch);
 
-        return {
-          rank: index + 1,
-          address: row.address,
-          totalXp: Number(row.totalXp),
-          claimsSettled: Number(row.claimsSettled),
-          valuationsProvided: Number(row.valuationsProvided),
-          governanceParticipations: Number(row.governanceParticipations),
-          proof,
-          sourceTxHash: proofResult?.entries[0]?.txHash ?? null,
-        };
-      }),
-    );
+    let root = epochRecord?.merkleRoot ?? '';
+    if (epochRecord) {
+      root = await this.ensureEpochRoot(epochRecord, leaves, entries.length);
+    } else {
+      root = computeMerkleRoot(leaves);
+    }
 
-    return enriched;
+    const page = rows.slice(boundedOffset, boundedOffset + boundedLimit);
+
+    return page.map((row, pageIndex) => {
+      const index = boundedOffset + pageIndex;
+      const proof = computeMerkleProof(leaves, index);
+      const verifiedProof: MerkleProofBundle | null =
+        proof && root
+          ? {
+              ...proof,
+              root,
+              verified: verifyMerkleProof(
+                canonicalLeaf(row.address, row.totalXp, targetEpoch),
+                proof.proof,
+                root,
+                proof.leafIndex,
+              ),
+            }
+          : null;
+
+      return {
+        rank: index + 1,
+        address: row.address,
+        epoch: targetEpoch,
+        totalXp: row.totalXp,
+        claimsSettled: row.claimsSettled,
+        valuationsProvided: row.valuationsProvided,
+        governanceParticipations: row.governanceParticipations,
+        proof: verifiedProof,
+        sourceTxHash:
+          entries.find((entry) => entry.participantAddress === row.address)?.txHash ?? null,
+      };
+    });
   }
 
   extractContribution(event: ContractEvent): ContributionExtraction {
@@ -239,17 +269,9 @@ export class LeaderboardProofService {
   }
 
   async rebuildEpochAccumulator(epochNumber: number): Promise<string | null> {
-    const entries = await this.auditRepo.find({
-      where: {
-        action: AuditAction.CONTRACT_EVENT,
-        epochNumber,
-        chainHash: Not(IsNull()),
-      },
-      order: { id: 'ASC' },
-    });
-
-    const leaves = entries.map((e) => e.chainHash as string);
-    const root = this.computeMerkleRoot(leaves);
+    const entries = await this.getEpochEntries(epochNumber);
+    const rows = this.aggregateRankings(entries);
+    const root = computeMerkleRoot(this.buildLeaves(rows, epochNumber));
 
     let epoch = await this.epochRepo.findOne({ where: { epoch: epochNumber } });
     if (!epoch) {
@@ -258,100 +280,93 @@ export class LeaderboardProofService {
       epoch = this.epochRepo.create({
         epoch: epochNumber,
         merkleRoot: root,
-        actionCount: leaves.length,
+        actionCount: entries.length,
+        hashVersion: LEADERBOARD_HASH_VERSION,
         startedAt,
         endedAt,
       });
     } else {
       epoch.merkleRoot = root;
-      epoch.actionCount = leaves.length;
+      epoch.actionCount = entries.length;
+      epoch.hashVersion = LEADERBOARD_HASH_VERSION;
     }
 
     await this.epochRepo.save(epoch);
     return root;
   }
 
-  private hashLeaf(value: string): string {
-    return this.simpleHash(value);
+  private async getEpochEntries(epochNumber: number): Promise<AuditLog[]> {
+    return this.auditRepo.find({
+      where: {
+        action: AuditAction.CONTRACT_EVENT,
+        epochNumber,
+        chainHash: Not(IsNull()),
+      },
+      order: { id: 'ASC' },
+    });
   }
 
-  private hashNode(left: string, right: string): string {
-    return this.simpleHash(`${left}:${right}`);
-  }
+  private aggregateRankings(entries: AuditLog[]): RankingRow[] {
+    const byAddress = new Map<string, RankingRow>();
 
-  private computeMerkleRoot(leaves: string[]): string {
-    if (leaves.length === 0) return '';
-    if (leaves.length === 1) return this.hashLeaf(leaves[0]);
+    for (const entry of entries) {
+      const address = entry.participantAddress;
+      const xp = Number(entry.contributionXp ?? 0);
+      if (!address || xp <= 0) continue;
 
-    let current = leaves.map((l) => this.hashLeaf(l));
+      const row = byAddress.get(address) ?? {
+        address,
+        totalXp: 0,
+        claimsSettled: 0,
+        valuationsProvided: 0,
+        governanceParticipations: 0,
+      };
 
-    while (current.length > 1) {
-      const next: string[] = [];
-      for (let i = 0; i < current.length; i += 2) {
-        const left = current[i];
-        const right = current[i + 1] ?? left;
-        next.push(this.hashNode(left, right));
+      row.totalXp += xp;
+      if (entry.contract === 'claims' && entry.contractAction === 'settled') {
+        row.claimsSettled += 1;
       }
-      current = next;
-    }
-
-    return current[0];
-  }
-
-  private computeProof(leaves: string[], index: number): {
-    leaf: string;
-    proof: string[];
-    leafIndex: number;
-    root: string;
-    verified: boolean;
-  } | null {
-    if (leaves.length === 0 || index < 0 || index >= leaves.length) {
-      return null;
-    }
-
-    const leaf = this.hashLeaf(leaves[index]);
-    const proof: string[] = [];
-    let current = leaves.map((l) => this.hashLeaf(l));
-    let currentIndex = index;
-
-    while (current.length > 1) {
-      const siblingIndex = currentIndex % 2 === 0 ? currentIndex + 1 : currentIndex - 1;
-      const sibling = siblingIndex < current.length ? current[siblingIndex] : current[currentIndex];
-      proof.push(sibling);
-      currentIndex = Math.floor(currentIndex / 2);
-
-      const next: string[] = [];
-      for (let i = 0; i < current.length; i += 2) {
-        const left = current[i];
-        const right = current[i + 1] ?? left;
-        next.push(this.hashNode(left, right));
+      if (entry.contract === 'oracle' && entry.contractAction === 'ValuationUpdated') {
+        row.valuationsProvided += 1;
       }
-      current = next;
+      if (entry.contract === 'governance' && entry.contractAction === 'vote') {
+        row.governanceParticipations += 1;
+      }
+      byAddress.set(address, row);
     }
 
-    const root = current[0] || '';
-
-    return {
-      leaf,
-      proof,
-      leafIndex: index,
-      root,
-      verified: true,
-    };
+    return Array.from(byAddress.values()).sort((a, b) => {
+      if (b.totalXp !== a.totalXp) return b.totalXp - a.totalXp;
+      return a.address < b.address ? -1 : a.address > b.address ? 1 : 0;
+    });
   }
 
-  private simpleHash(value: string): string {
-    let state = 0x811c9dc5;
-    let state2 = 0x811c9dc5;
-    for (let i = 0; i < value.length; i++) {
-      state ^= value.charCodeAt(i);
-      state = Math.imul(state, 0x01000193);
-      state2 ^= value.charCodeAt(i);
-      state2 = Math.imul(state2, 0x01000193);
+  private buildLeaves(rows: RankingRow[], epoch: number): string[] {
+    return rows.map((row) => canonicalLeaf(row.address, row.totalXp, epoch));
+  }
+
+  /**
+   * Recompute legacy or missing epoch roots with the current SHA-256 scheme
+   * and persist the result so proofs stay verifiable against a stored root.
+   */
+  private async ensureEpochRoot(
+    epochRecord: LeaderboardEpoch,
+    leaves: string[],
+    entryCount: number,
+  ): Promise<string> {
+    const computedRoot = computeMerkleRoot(leaves);
+    const needsRepair =
+      epochRecord.hashVersion !== LEADERBOARD_HASH_VERSION ||
+      epochRecord.merkleRoot !== computedRoot;
+
+    if (needsRepair) {
+      epochRecord.merkleRoot = computedRoot;
+      epochRecord.actionCount = entryCount;
+      epochRecord.hashVersion = LEADERBOARD_HASH_VERSION;
+      await this.epochRepo.save(epochRecord);
     }
-    const p1 = (state >>> 0).toString(16).padStart(8, '0');
-    const p2 = (state2 >>> 0).toString(16).padStart(8, '0');
-    return p1 + p2;
+
+    return computedRoot;
   }
 
   private async getLatestClosedEpoch(): Promise<LeaderboardEpoch | null> {

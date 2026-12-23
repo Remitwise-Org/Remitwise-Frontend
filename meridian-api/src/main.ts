@@ -25,30 +25,25 @@ async function bootstrap() {
     ? allowedOriginsString.split(',').map((origin) => origin.trim())
     : [];
 
-  // In development, we can allow all origins if no ALLOWED_ORIGINS is set
-  // In production, we strictly enforce allowed origins
-  let corsOrigin:
-    | boolean
-    | string
-    | string[]
-    | ((
-        origin: string,
-        callback: (err: Error | null, allow?: boolean) => void,
-      ) => void);
-  if (nodeEnv === 'development' && allowedOrigins.length === 0) {
-    corsOrigin = true;
-  } else {
-    corsOrigin = (
-      origin: string,
-      callback: (err: Error | null, allow?: boolean) => void,
-    ) => {
-      if (!origin || allowedOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(new Error('Not allowed by CORS'));
-      }
-    };
-  }
+  // Restrict CORS to configured origins. In development, fall back to
+  // localhost origins when ALLOWED_ORIGINS is not configured.
+  const effectiveOrigins =
+    allowedOrigins.length > 0
+      ? allowedOrigins
+      : nodeEnv === 'development'
+        ? ['http://localhost:3000', 'http://localhost:5173', 'http://127.0.0.1:3000', 'http://127.0.0.1:5173']
+        : [];
+
+  const corsOrigin = (
+    origin: string,
+    callback: (err: Error | null, allow?: boolean) => void,
+  ) => {
+    if (!origin || effectiveOrigins.includes(origin)) {
+      callback(null, true);
+    } else {
+      callback(new Error('Not allowed by CORS'));
+    }
+  };
 
   app.enableCors({
     origin: corsOrigin,
@@ -107,8 +102,7 @@ async function bootstrap() {
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup('api', app, document); // Serve Swagger at '/api'
 
-  //making intwerceptor global
-  app.useGlobalInterceptors(new DataResponseInterceptor());
+
 
   await app.listen(process.env.PORT ?? 3000);
 }

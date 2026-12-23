@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { recurringStore } from '@/lib/remittance/recurring-store';
+import { toRecurringRemittanceResponse } from '@/lib/remittance/recurring-response';
 import { requireAuth } from '@/lib/session';
 
 // POST /api/remittance/recurring
@@ -36,7 +37,7 @@ export async function POST(req: NextRequest) {
       currency,
       frequency,
     });
-    return NextResponse.json(remittance);
+    return NextResponse.json(toRecurringRemittanceResponse(remittance));
   } catch (error: any) {
     return NextResponse.json({ error: error.message || 'Invalid request input' }, { status: 400 });
   }
@@ -52,5 +53,5 @@ export async function GET(req: NextRequest) {
     throw res;
   }
   const remittances = await recurringStore.list(auth.address);
-  return NextResponse.json(remittances);
+  return NextResponse.json(remittances.map(toRecurringRemittanceResponse));
 }

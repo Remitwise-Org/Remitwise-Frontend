@@ -21,6 +21,13 @@ export class LeaderboardEpoch {
   @Column({ type: 'int', default: 0 })
   actionCount: number;
 
+  /**
+   * Merkle hash scheme version. `1` marks legacy FNV-1a epochs; `2` is the
+   * SHA-256 scheme. Legacy epochs are recomputed on read by the proof service.
+   */
+  @Column({ type: 'int', default: 1 })
+  hashVersion: number;
+
   @Column({ type: 'timestamp' })
   startedAt: Date;
 

@@ -41,6 +41,14 @@ const MAX_BODY_SIZE = parseInt(process.env.API_MAX_BODY_SIZE || "1048576", 10); 
 // SECURITY HEADERS CONFIGURATION
 // ---------------------------------------------------------------------------
 
+// Identity headers that clients must not be able to spoof. Caller identity is
+// derived only from the sealed session cookie.
+const SPOOFABLE_IDENTITY_HEADERS = [
+  "x-user",
+  "x-stellar-public-key",
+  "x-public-key",
+];
+
 // ---------------------------------------------------------------------------
 
 /**
@@ -213,6 +221,14 @@ export async function middleware(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
+
+  // Defence in depth: remove client-supplied identity headers on /api/* so
+  // handlers can never derive caller identity from them.
+  if (url.startsWith("/api")) {
+    for (const header of SPOOFABLE_IDENTITY_HEADERS) {
+      requestHeaders.delete(header);
+    }
+  }
 
   // Extract IP or fallback for key
   const forwardedFor = request.headers.get("x-forwarded-for");

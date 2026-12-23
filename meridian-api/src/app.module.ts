@@ -83,6 +83,15 @@ import { RateLimitModule } from './rate-limit/rate-limit.module';
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
         const databaseUrl = config.get<string>('DATABASE_URL');
+        const nodeEnv = config.get<string>('NODE_ENV') || 'development';
+        const sslInsecure = config.get<boolean>('DATABASE_SSL_INSECURE') === true || String(config.get('DATABASE_SSL_INSECURE')) === 'true';
+        if (sslInsecure && nodeEnv === 'production') {
+          throw new Error('DATABASE_SSL_INSECURE cannot be enabled in production');
+        }
+        const ca = config.get<string>('DATABASE_CA_CERT') || undefined;
+        const ssl = sslInsecure
+          ? { rejectUnauthorized: false }
+          : { rejectUnauthorized: true, ...(ca ? { ca } : {}) };
 
         // ✅ If Railway provides DATABASE_URL → use it
         if (databaseUrl) {
@@ -93,15 +102,15 @@ import { RateLimitModule } from './rate-limit/rate-limit.module';
             synchronize: false,
             migrations: [join(__dirname, 'database/migrations/*{.ts,.js}')],
             migrationsRun: true,
-            ssl: {
-              rejectUnauthorized: false,
-            },
-            retryAttempts: process.env.NODE_ENV === 'test' ? 1 : 10,
-            retryDelay: process.env.NODE_ENV === 'test' ? 100 : 3000,
+            ssl,
+            retryAttempts: nodeEnv === 'test' ? 1 : 10,
+            retryDelay: nodeEnv === 'test' ? 100 : 3000,
           };
         }
 
         // ✅ Local development fallback
+        const useSsl =
+          nodeEnv === 'production' || config.get<string>('DATABASE_SSL') === 'true';
         return {
           type: 'postgres',
           host: config.get<string>('POSTGRES_HOST'),
@@ -114,8 +123,9 @@ import { RateLimitModule } from './rate-limit/rate-limit.module';
           migrations: [join(__dirname, 'database/migrations/*{.ts,.js}')],
           migrationsRun: config.get<string>('POSTGRES_SYNC') !== 'true',
           autoLoadEntities: config.get<string>('POSTGRES_LOAD') === 'true',
-          retryAttempts: process.env.NODE_ENV === 'test' ? 1 : 10,
-          retryDelay: process.env.NODE_ENV === 'test' ? 100 : 3000,
+          ...(useSsl ? { ssl } : {}),
+          retryAttempts: nodeEnv === 'test' ? 1 : 10,
+          retryDelay: nodeEnv === 'test' ? 100 : 3000,
         };
       },
     }),

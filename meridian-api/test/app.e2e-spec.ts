@@ -70,4 +70,13 @@ describe('AppController (e2e)', () => {
       .expect(200)
       .expect('Hello World!');
   });
+
+  it('wraps responses exactly once', async () => {
+    if (!isDbConnected) {
+      return; // Skip assertion
+    }
+    const res = await request(app.getHttpServer()).get('/').expect(200);
+    // The response payload must not be double-wrapped by duplicate interceptors.
+    expect(res.body?.data?.data).toBeUndefined();
+  });
 });

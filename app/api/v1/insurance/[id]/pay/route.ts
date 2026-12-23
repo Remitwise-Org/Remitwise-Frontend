@@ -3,13 +3,19 @@ import { NextResponse } from 'next/server'
 import { getTranslator } from '../../../../../../lib/i18n'
 import { buildPayPremiumTx } from '../../../../../../lib/contracts/insurance'
 import { StrKey } from '@stellar/stellar-sdk'
+import { requireAuth } from '@/lib/session'
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const t = getTranslator(req);
 
-    const caller = req.headers.get('x-user')
-    if (!caller || !StrKey.isValidEd25519PublicKey(caller)) {
+    let caller: string;
+    try {
+      ({ address: caller } = await requireAuth())
+    } catch {
+      return NextResponse.json({ error: t('errors.unauthorized_missing_header') }, { status: 401 })
+    }
+    if (!StrKey.isValidEd25519PublicKey(caller)) {
       return NextResponse.json({ error: t('errors.unauthorized_missing_header') }, { status: 401 })
     }
 

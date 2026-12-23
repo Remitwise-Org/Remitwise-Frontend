@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSession } from '@/lib/auth/session';
+import { requireAuth } from '@/lib/session';
 import { buildUpdateSplitTx } from '@/lib/contracts/remittance-split';
 import { validateStellarAddress, validatePercentages, ValidationError } from '@/lib/validation/percentages';
 import { withApiErrorHandler, ApiRouteError } from '@/lib/api/error-handler';
@@ -11,13 +11,15 @@ import { withApiErrorHandler, ApiRouteError } from '@/lib/api/error-handler';
  * GET /api/split is a read view: savings/bills/insurance/family.
  */
 export async function postHandler(request: NextRequest) {
-  const session = await getSession(request);
-  if (!session || !session.authenticated || !session.address) {
+  let sessionAddress: string;
+  try {
+    ({ address: sessionAddress } = await requireAuth());
+  } catch {
     throw new ApiRouteError(401, 'UNAUTHORIZED', 'Unauthorized');
   }
 
   try {
-    validateStellarAddress(session.address);
+    validateStellarAddress(sessionAddress);
   } catch (error) {
     throw new ApiRouteError(400, 'VALIDATION_ERROR', error instanceof Error ? error.message : 'Invalid session address');
   }
@@ -72,7 +74,7 @@ export async function postHandler(request: NextRequest) {
     throw error;
   }
 
-  const txResult = await buildUpdateSplitTx(session.address, split, { simulate: true });
+  const txResult = await buildUpdateSplitTx(sessionAddress, split, { simulate: true });
   return NextResponse.json({ xdr: txResult.xdr });
 }
 
