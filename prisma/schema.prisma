@@ -129,3 +129,23 @@ model AuthNonce {
   expiresAt DateTime
 }
 
+model EmergencyTransferEvent {
+  id                  String   @id @default(cuid())
+  userId              String
+  recipientAddress    String
+  amountStroops       BigInt
+  assetCode           String
+  assetIssuer         String?
+  transactionId       String?
+  memo                String?
+  fee                 String
+  emergencyFeeApplied Boolean  @default(false)
+  status              String   @default("pending")
+  metadata            String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([transactionId])
+}
+
