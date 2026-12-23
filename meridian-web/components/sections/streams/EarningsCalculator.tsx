@@ -1,4 +1,4 @@
-// meridian-web/components/sections/stream/EarningsCalculator.tsx
+// meridian-web/components/sections/streams/EarningsCalculator.tsx
 "use client";
 
 import React, { useState, useEffect } from "react";
