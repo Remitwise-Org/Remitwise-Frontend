@@ -159,13 +159,35 @@ curl -X POST "http://localhost:3000/api/v1/admin/webhooks/dlq/evt_123/replay" \
 ### Database Integrity and Schema Alignment
 If the database connection is unhealthy, operators should verify SQLite file access and check Prisma migration alignment.
 
+Databases are built and upgraded only from the committed history in
+`prisma/migrations/`. Every model in `prisma/schema.prisma` (including
+`WebhookEvent`, `AuditEvent` and `TutorialProgress`) has a migration, and
+`tests/unit/prisma-migrations.test.ts` fails CI if the schema and the
+migrations drift apart.
+
 ```bash
+# Apply pending migrations (production and fresh databases)
+npx prisma migrate deploy
+
 # Check migrations status
 npx prisma migrate status
 
-# Check if migrations are pending execution
-npx prisma migrate dev --create-only
+# Confirm the migration history matches schema.prisma (exit code 0 = no drift)
+npx prisma migrate diff \
+  --from-migrations prisma/migrations \
+  --to-schema-datamodel prisma/schema.prisma \
+  --shadow-database-url file:./shadow.db \
+  --exit-code
 ```
+
+When you change `schema.prisma`, commit the migration with it
+(`npx prisma migrate dev --name <change>`), never a schema change alone.
+
+Amounts on `RecurringRemittance` and `RecurringRun` are stored as integer
+stroops (`amountStroops`, 1 unit = 10,000,000 stroops) and formatted to decimal
+strings only at the API edge. Migration
+`20261125000100_recurring_run_amount_stroops` converted existing run rows with
+`CAST(ROUND(amount * 10000000) AS INTEGER)`.
 
 ---
 
