@@ -1,2 +1,10 @@
-lib_auth_fetch.ts
-temp_bills.ts
+meridian-api/
+meridian-web/
+meridian-contracts/
+.next/
+out/
+coverage/
+playwright-report/
+test-results/
+src/api/types.ts
+public/
