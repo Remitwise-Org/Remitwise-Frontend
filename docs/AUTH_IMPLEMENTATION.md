@@ -4,9 +4,9 @@
 
 ### 1. Auth Middleware (`/lib/auth.ts`)
 - `ApiError` class for structured error responses
-- `getSession()` - retrieves session from cookies
-- `requireAuth()` - throws 401 if no session
-- `withAuth()` - wrapper for protecting route handlers
+- `withAuth()` - wrapper for protecting route handlers; caller identity comes only from the sealed `iron-session` cookie (`getSession()` / `requireAuth()` in `lib/session.ts`)
+- Client-supplied identity headers (`x-user`, `x-stellar-public-key`, `x-public-key`) are stripped in `middleware.ts` and never trusted
+- `validateAuth()` - Bearer `AUTH_SECRET` check for service endpoints that do not need a caller address
 
 ### 2. Public Routes
 - `GET /api/health` - health check
@@ -34,8 +34,8 @@ All use `withAuth` wrapper and return 401 if unauthenticated:
 ```typescript
 import { withAuth } from '@/lib/auth';
 
-async function handler(request: NextRequest, session: string) {
-  // session is guaranteed to exist here
+async function handler(request: NextRequest, address: string) {
+  // address comes from the sealed session cookie and is guaranteed to exist here
   return NextResponse.json({ data: 'protected' });
 }
 
