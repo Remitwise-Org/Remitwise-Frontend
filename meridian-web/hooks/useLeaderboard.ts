@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { canonicalLeaf, verifyProof, type MerkleProof } from '@/lib/merkle-proof';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -6,18 +7,26 @@ import { useState, useEffect, useCallback } from 'react';
 
 export interface LeaderboardEntry {
   rank: number;
+  /** Participant wallet address */
+  address?: string;
   /** Display name or truncated wallet address */
   name: string;
+  /** XP score for this epoch */
   xp: number;
   /** Formatted yield string e.g. "$1,250" */
   yieldAmount: string;
   /** True when the on-chain identity contract has verified this wallet */
   verified: boolean;
   /**
-   * Merkle-proof hash from the prize_pool settlement tx for this entry.
-   * Null until the backend claim-submission service provides it.
+   * Merkle proof leaf/root hash for this entry.
    */
   onChainProof: string | null;
+  /** Merkle inclusion proof returned with the leaderboard row */
+  proof?: MerkleProof | null;
+  /** Epoch the leaderboard row belongs to */
+  epoch?: number | null;
+  /** Result of verifying the proof against the trusted epoch root */
+  proofVerified?: boolean;
 }
 
 export interface UseLeaderboardOptions {
@@ -71,14 +80,50 @@ function writeCache(cacheKey: string, entries: LeaderboardEntry[], total: number
   }
 }
 
+async function verifyEntryProof(
+  entry: LeaderboardEntry,
+  signal: AbortSignal,
+): Promise<LeaderboardEntry> {
+  const proof = entry.proof;
+  const epoch = entry.epoch;
+  if (!proof || !entry.address || !epoch) {
+    return { ...entry, proofVerified: false };
+  }
+
+  try {
+    const res = await fetch(
+      `/api/pool/leaderboard/proof?address=${encodeURIComponent(entry.address)}&epoch=${epoch}`,
+      { signal },
+    );
+    if (!res.ok) {
+      return { ...entry, proofVerified: false };
+    }
+
+    const bundle = (await res.json()) as { root?: string };
+    if (!bundle.root) {
+      return { ...entry, proofVerified: false };
+    }
+
+    const verified = await verifyProof(
+      canonicalLeaf(entry.address, entry.xp, epoch),
+      proof.proof,
+      bundle.root,
+      proof.leafIndex,
+    );
+    return { ...entry, proofVerified: verified };
+  } catch {
+    return { ...entry, proofVerified: false };
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Hook
 // ---------------------------------------------------------------------------
 
 /**
  * Fetches the weekly leaderboard from `/api/pool/leaderboard` with a
- * 60-second session-storage cache. Follows the same useState/useEffect
- * pattern as other hooks in this project.
+ * 60-second session-storage cache, then verifies each entry's Merkle proof
+ * against the epoch root fetched separately from `/api/pool/leaderboard/proof`.
  *
  * Usage:
  * ```tsx
@@ -93,7 +138,7 @@ export function useLeaderboard({
 
   const initialCache = readCache(cacheKey);
   const [entries, setEntries] = useState<LeaderboardEntry[]>(
-    () => readCache(cacheKey)?.entries ?? [],
+    () => initialCache?.entries ?? [],
   );
   const [total, setTotal] = useState<number>(() => initialCache?.total ?? 0);
   const [isLoading, setIsLoading] = useState<boolean>(!initialCache);
@@ -137,10 +182,13 @@ export function useLeaderboard({
         if (!res.ok) throw new Error(`Server returned ${res.status}`);
         return res.json() as Promise<{ entries: LeaderboardEntry[]; total: number }>;
       })
-      .then(({ entries: newEntries, total: newTotal }) => {
+      .then(async ({ entries: newEntries, total: newTotal }) => {
+        const verifiedEntries = await Promise.all(
+          newEntries.map((entry) => verifyEntryProof(entry, controller.signal)),
+        );
         if (cancelled) return;
-        writeCache(cacheKey, newEntries, newTotal);
-        setEntries(newEntries);
+        writeCache(cacheKey, verifiedEntries, newTotal);
+        setEntries(verifiedEntries);
         setTotal(newTotal);
         setIsLoading(false);
       })

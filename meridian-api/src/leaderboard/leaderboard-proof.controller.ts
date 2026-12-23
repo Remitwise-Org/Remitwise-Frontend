@@ -45,9 +45,10 @@ export class LeaderboardController {
     summary: 'Return the verified leaderboard rankings for an epoch',
   })
   @ApiQuery({ name: 'epoch', description: 'Epoch number (defaults to latest closed epoch)', type: Number })
-  @ApiQuery({ name: 'limit', description: 'Max results', type: Number })
+  @ApiQuery({ name: 'limit', description: 'Max results (1-100)', type: Number })
+  @ApiQuery({ name: 'offset', description: 'Pagination offset (>= 0)', type: Number })
   @ApiResponse({ status: 200, description: 'Verified leaderboard rankings' })
   async getLeaderboard(@Query() query: LeaderboardRankingQueryDto) {
-    return this.leaderboardService.getRankings(query.epoch);
+    return this.leaderboardService.getRankings(query.epoch, query.limit, query.offset);
   }
 }
