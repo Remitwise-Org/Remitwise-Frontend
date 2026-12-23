@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { recurringStore } from '@/lib/remittance/recurring-store';
+import { toRecurringRemittanceResponse } from '@/lib/remittance/recurring-response';
 import { requireAuth } from '@/lib/session';
 
 // PATCH /api/remittance/recurring/[id]
@@ -24,7 +25,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   try {
     const updates = await req.json();
     const updated = await recurringStore.update(id, updates);
-    return NextResponse.json(updated);
+    if (!updated) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    }
+    return NextResponse.json(toRecurringRemittanceResponse(updated));
   } catch (error: any) {
     return NextResponse.json({ error: error.message || 'Invalid request input' }, { status: 400 });
   }

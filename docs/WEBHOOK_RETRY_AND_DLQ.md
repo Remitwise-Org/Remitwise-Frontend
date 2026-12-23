@@ -401,9 +401,11 @@ If migrating from a webhook system without retries:
 
 1. **Add the WebhookEvent model to your schema** (already included in `prisma/schema.prisma`)
 
-2. **Run database migration**:
+2. **Apply the committed migrations** (the `WebhookEvent` table is created by
+   `prisma/migrations/20261125000000_add_missing_models`; do not generate a new
+   migration for it):
 ```bash
-npx prisma migrate dev --name add-webhook-events
+npx prisma migrate deploy
 ```
 
 3. **Update webhook endpoints** to use the new processor:

@@ -93,6 +93,17 @@ describe('GET /api/remittance/recurring/[id]/runs', () => {
     expect(response.status).toBe(403);
   });
 
+  it('persists the run amount as integer stroops', async () => {
+    const schedule = await createSchedule();
+    await processDueRecurringRemittances({ now: dueAt });
+
+    const run = await prisma.recurringRun.findFirstOrThrow({
+      where: { scheduleId: schedule.id },
+    });
+
+    expect(run.amountStroops).toBe(1_250_000_000n);
+  });
+
   it('returns the owner\'s persisted pending run as an unsigned snapshot', async () => {
     const schedule = await createSchedule();
     const results = await Promise.all([
@@ -117,6 +128,7 @@ describe('GET /api/remittance/recurring/[id]/runs', () => {
         unsignedRemittance: {
           recipientAddress,
           amount: 125,
+          amountStroops: '1250000000',
           currency: 'USDC',
         },
       },
