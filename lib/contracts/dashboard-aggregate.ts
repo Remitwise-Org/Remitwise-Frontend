@@ -46,7 +46,7 @@ const NETWORK_PASSPHRASE = getSorobanNetworkPassphrase();
 
 // Dummy source account used only for read simulations (no signing needed).
 // Any funded account works; we use a well-known testnet faucet address.
-const SIM_SOURCE = "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN";
+const SIM_SOURCE = "GCKK3OY6NNKYX2WCHUKHOKSAZJVKTZNHMLXR4DPOEXXFHC4AJOM5LZLQ";
 
 // ─── Shared helper ─────────────────────────────────────────────────────────
 
