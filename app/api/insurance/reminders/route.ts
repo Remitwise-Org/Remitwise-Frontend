@@ -6,8 +6,7 @@ export const dynamic = 'force-dynamic';
 /**
  * GET /api/insurance/reminders (protected)
  * Returns policies where nextPaymentDate is within the next 7 days or overdue.
- * Data can come from contract getActivePolicies (filtered) or getOverduePolicies,
- * or from DB when reminders are stored for push/email.
+ * Data comes from the real insurance contract via getActivePolicies (cached).
  */
 export async function GET() {
   let auth: { address: string };
@@ -18,6 +17,6 @@ export async function GET() {
     throw res;
   }
 
-  const reminders = getRemindersForWallet(auth.address);
+  const reminders = await getRemindersForWallet(auth.address);
   return Response.json(reminders);
 }
