@@ -6,14 +6,30 @@ import { AuditLog } from '../audit/audit-log.entity';
 import { EventsService, RpcProvider, ContractEvent } from './events.service';
 import { Webhook } from './webhook.entity';
 import { LeaderboardProofService } from '../leaderboard/leaderboard-proof.service';
-import { CryptoProvider } from '../crypto/providers/crypto.provider';
+import { CryptoProvider } from 'src/crypto/providers/crypto.provider';
+import * as urlSafety from './url-safety';
+import { createHmac, createHash } from 'crypto';
 
 describe('EventsService', () => {
   let service: EventsService;
   let mockAuditService: Partial<AuditService>;
-  let mockWebhookRepo: Partial<Repository<Webhook>>;
+  let mockWebhookRepo: {
+    find: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+    update: jest.Mock;
+    findOne: jest.Mock;
+    delete: jest.Mock;
+  };
   let mockRpcProvider: RpcProvider;
   let mockLeaderboardService: Partial<LeaderboardProofService>;
+  let mockCryptoProvider: {
+    isEnabled: jest.Mock;
+    encrypt: jest.Mock;
+    decrypt: jest.Mock;
+    createDek: jest.Mock;
+    attachDekToUser: jest.Mock;
+  };
 
   beforeEach(async () => {
     const mockAuditLogRepo = {
@@ -57,6 +73,8 @@ describe('EventsService', () => {
       create: jest.fn().mockReturnValue({}),
       save: jest.fn().mockImplementation((e) => Promise.resolve(e)),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
+      findOne: jest.fn().mockResolvedValue(null),
+      delete: jest.fn().mockResolvedValue({ affected: 1 }),
     };
 
     mockLeaderboardService = {
@@ -64,7 +82,7 @@ describe('EventsService', () => {
       getEpochNumberFromBlock: jest.fn().mockReturnValue(1),
     };
 
-    const mockCryptoProvider = {
+    mockCryptoProvider = {
       isEnabled: jest.fn().mockReturnValue(true),
       encrypt: jest.fn().mockResolvedValue({ ciphertext: 'envelope', dekId: 'dek-1' }),
       decrypt: jest.fn().mockResolvedValue('the-plain-secret'),
@@ -89,6 +107,13 @@ describe('EventsService', () => {
 
     service = module.get<EventsService>(EventsService);
     service.stopPolling();
+    jest
+      .spyOn(urlSafety, 'resolveSafeCallbackUrl')
+      .mockImplementation(async (value) => ({
+        url: new URL(value),
+        address: '93.184.216.34',
+        family: 4,
+      }));
 
     const events: ContractEvent[] = [
       {
@@ -234,7 +259,7 @@ describe('EventsService', () => {
 
   describe('registerWebhook', () => {
     it('should register a webhook with generated secret', async () => {
-      const result = await service.registerWebhook({
+      const result = await service.registerWebhook(42, {
         url: 'https://example.com/webhook',
         contract: 'escrow',
         action: 'created',
@@ -250,20 +275,172 @@ describe('EventsService', () => {
         Promise.resolve({ id: 'wh-1', ...entity }),
       );
 
-      const result = await service.registerWebhook({
+      const result = await service.registerWebhook(42, {
         url: 'https://example.com/webhook',
       });
 
       expect(mockWebhookRepo.create).toHaveBeenCalledWith(
         expect.objectContaining({
+          ownerId: 42,
+          url: 'https://example.com/webhook',
+        }),
+      );
+      expect(mockWebhookRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
           secret: null,
+          secretHash: expect.any(String),
           encryptedData: 'envelope',
           dataEncryptionKeyId: 'dek-1',
         }),
       );
       expect(result.secret).toMatch(/^[0-9a-f]{64}$/);
-      expect(result.encryptedData).toBeNull();
-      expect(result.dataEncryptionKeyId).toBeNull();
+      expect(result).not.toHaveProperty('encryptedData');
+      expect(result).not.toHaveProperty('secretHash');
+    });
+
+    it('rejects callbacks that do not pass URL safety validation', async () => {
+      jest
+        .spyOn(urlSafety, 'resolveSafeCallbackUrl')
+        .mockRejectedValue(new Error('unsafe destination'));
+
+      await expect(
+        service.registerWebhook(42, {
+          url: 'https://internal.example/webhook',
+        }),
+      ).rejects.toThrow('unsafe destination');
+      expect(mockWebhookRepo.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('owner-scoped webhook management', () => {
+    it('only lists owned webhooks and does not expose signing material', async () => {
+      mockWebhookRepo.find.mockResolvedValue([
+        {
+          id: 'webhook-1',
+          url: 'https://hooks.example.com',
+          ownerId: 42,
+          contract: null,
+          action: null,
+          address: null,
+          active: true,
+          failureCount: 0,
+          lastTriggeredAt: null,
+          createdAt: new Date(),
+          secret: 'private-secret',
+          secretHash: 'secret-hash',
+          encryptedData: 'encrypted-secret',
+        } as Webhook,
+      ]);
+
+      const result = await service.listWebhooks(42);
+
+      expect(mockWebhookRepo.find).toHaveBeenCalledWith({
+        where: { ownerId: 42 },
+        order: { createdAt: 'DESC' },
+      });
+      expect(result[0]).not.toHaveProperty('secret');
+      expect(result[0]).not.toHaveProperty('secretHash');
+      expect(result[0]).not.toHaveProperty('encryptedData');
+    });
+
+    it('deletes only when both the webhook id and owner match', async () => {
+      await service.deleteWebhook(42, 'webhook-1');
+
+      expect(mockWebhookRepo.delete).toHaveBeenCalledWith({
+        id: 'webhook-1',
+        ownerId: 42,
+      });
+    });
+  });
+
+  describe('deliverWebhooks', () => {
+    it('signs deliveries with the current rotated secret', async () => {
+      const webhook = {
+        id: 'webhook-1',
+        url: 'https://hooks.example.com',
+        ownerId: 42,
+        contract: 'escrow',
+        action: 'created',
+        address: null,
+        active: true,
+        secret: null,
+        encryptedData: null,
+        dataEncryptionKeyId: null,
+        secretHash: null,
+        failureCount: 0,
+      } as Webhook;
+      const encryptedSecrets = new Map<string, string>();
+      mockCryptoProvider.encrypt.mockImplementation(async (secret: string) => {
+        encryptedSecrets.set(secret, secret);
+        return { ciphertext: secret, dekId: 'dek-rotated' };
+      });
+      mockCryptoProvider.decrypt.mockImplementation(
+        async (ciphertext: string) => encryptedSecrets.get(ciphertext)!,
+      );
+      mockWebhookRepo.findOne.mockResolvedValue(webhook);
+      mockWebhookRepo.save.mockImplementation(async (value) => value);
+
+      const rotated = await service.rotateWebhookSecret(42, 'webhook-1');
+      expect(rotated.secret).toMatch(/^[0-9a-f]{64}$/);
+      expect(webhook.secretHash).toBe(
+        createHash('sha256').update(rotated.secret).digest('hex'),
+      );
+      expect(rotated).not.toHaveProperty('encryptedData');
+      expect(mockWebhookRepo.findOne).toHaveBeenCalledWith({
+        where: { id: 'webhook-1', ownerId: 42 },
+      });
+
+      const sendRequest = jest
+        .spyOn(service as any, 'postWebhook')
+        .mockResolvedValue(true);
+      mockWebhookRepo.find.mockResolvedValue([webhook]);
+      await (service as any).deliverWebhooks(
+        {
+          txHash: '0xtx1',
+          contract: 'escrow',
+          action: 'created',
+          blockNumber: 100,
+        },
+        { id: 1, chainHash: 'chain-hash', correlationId: 'corr' } as AuditLog,
+      );
+
+      const [, payload, headers] = sendRequest.mock.calls[0] as [
+        unknown,
+        string,
+        Record<string, string>,
+      ];
+      expect(headers['X-Webhook-Signature']).toBe(
+        createHmac('sha256', rotated.secret).update(payload).digest('hex'),
+      );
+    });
+
+    it('rejects delivery if the callback resolves to a private address', async () => {
+      const webhook = {
+        id: 'webhook-1',
+        url: 'https://hooks.example.com',
+        ownerId: 42,
+        contract: 'escrow',
+        action: 'created',
+        address: null,
+        active: true,
+        secret: 'secret',
+        encryptedData: null,
+        failureCount: 0,
+      } as Webhook;
+      mockWebhookRepo.find
+        .mockResolvedValueOnce([webhook])
+        .mockResolvedValue([]);
+      jest
+        .spyOn(urlSafety, 'resolveSafeCallbackUrl')
+        .mockRejectedValue(new Error('private callback address'));
+      const sendRequest = jest.spyOn(service as any, 'postWebhook');
+
+      await service.pollContractEvents();
+
+      expect(sendRequest).not.toHaveBeenCalled();
+      expect(mockWebhookRepo.update).toHaveBeenCalledWith('webhook-1', {
+        failureCount: 1,
+      });
     });
   });
 });

@@ -1,7 +1,15 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleInit,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, LessThan, FindOptionsWhere } from 'typeorm';
+import { Repository, LessThan, FindOptionsWhere, IsNull, Not } from 'typeorm';
 import { createHash, randomBytes, createHmac } from 'crypto';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { LookupFunction } from 'node:net';
 import { AuditLog, AuditAction } from '../audit/audit-log.entity';
 import { AuditService } from '../audit/audit.service';
 import { Webhook } from './webhook.entity';
@@ -9,6 +17,7 @@ import { LeaderboardProofService } from '../leaderboard/leaderboard-proof.servic
 import { CryptoProvider } from 'src/crypto/providers/crypto.provider';
 import { CorrelationIdStore } from '../common/correlation/correlation-id.store';
 import { CORRELATION_ID_RESPONSE_HEADER } from '../common/correlation/correlation-id.constants';
+import * as urlSafety from './url-safety';
 
 export interface ContractEvent {
   txHash: string;
@@ -32,6 +41,11 @@ export interface RpcProvider {
   getLatestBlockNumber(): Promise<number>;
   getEvents(fromBlock: number, toBlock: number): Promise<ContractEvent[]>;
 }
+
+type WebhookSecretResponse = Pick<
+  Webhook,
+  'id' | 'url' | 'contract' | 'action' | 'address' | 'active' | 'createdAt'
+> & { secret: string };
 
 @Injectable()
 export class EventsService implements OnModuleInit {
@@ -226,52 +240,116 @@ export class EventsService implements OnModuleInit {
     };
   }
 
-  async registerWebhook(dto: {
-    url: string;
-    contract?: string;
-    action?: string;
-    address?: string;
-    generateSecret?: boolean;
-  }): Promise<Webhook> {
-    const secret =
-      dto.generateSecret !== false
-        ? randomBytes(32).toString('hex')
-        : 'no-secret';
-
-    // Encrypt the secret at rest (issue #631). In transparent-fallback mode
-    // (no KEK) the secret keeps the legacy plaintext column so ciphertext
-    // columns never hold plaintext; production requires a KEK via env schema.
-    let storedSecret: string | null = null;
-    let encryptedData: string | null = null;
-    let dataEncryptionKeyId: string | null = null;
-    if (this.cryptoProvider.isEnabled()) {
-      const encrypted = await this.cryptoProvider.encrypt(secret);
-      encryptedData = encrypted.ciphertext;
-      dataEncryptionKeyId = encrypted.dekId;
-    } else {
-      storedSecret = secret;
-    }
-
+  async registerWebhook(
+    ownerId: number,
+    dto: {
+      url: string;
+      contract?: string;
+      action?: string;
+      address?: string;
+    },
+  ): Promise<WebhookSecretResponse> {
+    await urlSafety.resolveSafeCallbackUrl(dto.url);
+    const secret = randomBytes(32).toString('hex');
     const webhook = this.webhookRepo.create({
+      ownerId,
       url: dto.url,
       contract: dto.contract || null,
       action: dto.action || null,
       address: dto.address || null,
-      secret: storedSecret,
-      encryptedData,
-      dataEncryptionKeyId,
     });
 
+    await this.setWebhookSecret(webhook, secret);
     const saved = await this.webhookRepo.save(webhook);
 
     // Return the plaintext secret exactly once (registration response) so the
     // client can verify X-Webhook-Signature; the envelope columns stay hidden.
+    return this.toSecretResponse(saved, secret);
+  }
+
+  async listWebhooks(ownerId: number): Promise<
+    Array<{
+      id: string;
+      url: string;
+      contract: string | null;
+      action: string | null;
+      address: string | null;
+      active: boolean;
+      failureCount: number;
+      lastTriggeredAt: Date | null;
+      createdAt: Date;
+    }>
+  > {
+    const webhooks = await this.webhookRepo.find({
+      where: { ownerId },
+      order: { createdAt: 'DESC' },
+    });
+
+    return webhooks.map((webhook) => ({
+      id: webhook.id,
+      url: webhook.url,
+      contract: webhook.contract,
+      action: webhook.action,
+      address: webhook.address,
+      active: webhook.active,
+      failureCount: webhook.failureCount,
+      lastTriggeredAt: webhook.lastTriggeredAt,
+      createdAt: webhook.createdAt,
+    }));
+  }
+
+  async deleteWebhook(ownerId: number, id: string): Promise<{ deleted: true }> {
+    const result = await this.webhookRepo.delete({ id, ownerId });
+    if (!result.affected) throw new NotFoundException('Webhook not found');
+    return { deleted: true };
+  }
+
+  async rotateWebhookSecret(
+    ownerId: number,
+    id: string,
+  ): Promise<WebhookSecretResponse> {
+    const webhook = await this.webhookRepo.findOne({ where: { id, ownerId } });
+    if (!webhook) throw new NotFoundException('Webhook not found');
+
+    const secret = randomBytes(32).toString('hex');
+    await this.setWebhookSecret(webhook, secret);
+    const saved = await this.webhookRepo.save(webhook);
+    return this.toSecretResponse(saved, secret);
+  }
+
+  private toSecretResponse(
+    webhook: Webhook,
+    secret: string,
+  ): WebhookSecretResponse {
     return {
-      ...saved,
+      id: webhook.id,
+      url: webhook.url,
+      contract: webhook.contract,
+      action: webhook.action,
+      address: webhook.address,
+      active: webhook.active,
+      createdAt: webhook.createdAt,
       secret,
-      encryptedData: null,
-      dataEncryptionKeyId: null,
     };
+  }
+
+  private async setWebhookSecret(
+    webhook: Webhook,
+    secret: string,
+  ): Promise<void> {
+    webhook.secretHash = createHash('sha256').update(secret).digest('hex');
+    if (this.cryptoProvider.isEnabled()) {
+      // Envelope encryption (issue #631) keeps reversible signing material out
+      // of the database; the hash supports secret identity without disclosure.
+      const encrypted = await this.cryptoProvider.encrypt(secret);
+      webhook.secret = null;
+      webhook.encryptedData = encrypted.ciphertext;
+      webhook.dataEncryptionKeyId = encrypted.dekId;
+    } else {
+      webhook.secret = secret;
+      webhook.encryptedData = null;
+      webhook.dataEncryptionKeyId = null;
+    }
   }
 
   async verifyHashChain(): Promise<{
@@ -417,9 +495,24 @@ export class EventsService implements OnModuleInit {
   ): Promise<void> {
     const webhooks = await this.webhookRepo.find({
       where: [
-        { isActive: true, contract: event.contract, action: event.action },
-        { isActive: true, contract: event.contract, action: null as string },
-        { isActive: true, contract: null as string, action: null as string },
+        {
+          active: true,
+          ownerId: Not(IsNull()),
+          contract: event.contract,
+          action: event.action,
+        },
+        {
+          active: true,
+          ownerId: Not(IsNull()),
+          contract: event.contract,
+          action: null as string,
+        },
+        {
+          active: true,
+          ownerId: Not(IsNull()),
+          contract: null as string,
+          action: null as string,
+        },
       ],
     });
 
@@ -427,6 +520,7 @@ export class EventsService implements OnModuleInit {
       if (wh.address && event.address && wh.address !== event.address) continue;
 
       try {
+        const target = await urlSafety.resolveSafeCallbackUrl(wh.url);
         // Resolve the signing secret: decrypt the envelope for new rows,
         // fall back to the legacy plaintext column for pre-migration rows.
         const secret = wh.encryptedData
@@ -448,27 +542,17 @@ export class EventsService implements OnModuleInit {
           .update(payload)
           .digest('hex');
 
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5000);
-
         const correlationId =
           auditEntry.correlationId ?? this.correlationIdStore.get() ?? '';
 
-        const response = await fetch(wh.url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Webhook-Signature': signature,
-            'X-Webhook-Timestamp': Date.now().toString(),
-            [CORRELATION_ID_RESPONSE_HEADER]: correlationId,
-          },
-          body: payload,
-          signal: controller.signal,
+        const responseOk = await this.postWebhook(target, payload, {
+          'Content-Type': 'application/json',
+          'X-Webhook-Signature': signature,
+          'X-Webhook-Timestamp': Date.now().toString(),
+          [CORRELATION_ID_RESPONSE_HEADER]: correlationId,
         });
 
-        clearTimeout(timeout);
-
-        if (response.ok) {
+        if (responseOk) {
           await this.webhookRepo.update(wh.id, {
             lastTriggeredAt: new Date(),
             failureCount: 0,
@@ -479,7 +563,7 @@ export class EventsService implements OnModuleInit {
             lastTriggeredAt: new Date(),
           });
           if (wh.failureCount + 1 >= 10) {
-            await this.webhookRepo.update(wh.id, { isActive: false });
+            await this.webhookRepo.update(wh.id, { active: false });
             this.logger.warn(
               `Webhook ${wh.id} deactivated after ${wh.failureCount + 1} failures`,
             );
@@ -493,9 +577,48 @@ export class EventsService implements OnModuleInit {
           failureCount: wh.failureCount + 1,
         });
         if (wh.failureCount + 1 >= 10) {
-          await this.webhookRepo.update(wh.id, { isActive: false });
+          await this.webhookRepo.update(wh.id, { active: false });
         }
       }
     }
+  }
+
+  private async postWebhook(
+    target: urlSafety.SafeCallbackTarget,
+    payload: string,
+    headers: Record<string, string>,
+  ): Promise<boolean> {
+    const request =
+      target.url.protocol === 'https:' ? httpsRequest : httpRequest;
+    const lookup: LookupFunction = (_hostname, options, callback) => {
+      const address = { address: target.address, family: target.family };
+      if (options && typeof options === 'object' && options.all) {
+        callback(null, [address]);
+      } else {
+        callback(null, address.address, address.family);
+      }
+    };
+
+    return new Promise((resolve, reject) => {
+      const req = request(
+        target.url,
+        { method: 'POST', headers, lookup, timeout: 5000 },
+        (response) => {
+          response.resume();
+          response.on('end', () => {
+            resolve(
+              response.statusCode !== undefined &&
+                response.statusCode >= 200 &&
+                response.statusCode < 300,
+            );
+          });
+        },
+      );
+      req.on('timeout', () =>
+        req.destroy(new Error('Webhook request timed out')),
+      );
+      req.on('error', reject);
+      req.end(payload);
+    });
   }
 }
