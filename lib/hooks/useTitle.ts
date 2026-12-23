@@ -33,7 +33,7 @@ export function useTitle(title: string) {
 function updateDomTitle() {
   if (typeof window === "undefined") return;
   const composed = composeTitles(titleStack);
-  if (composed && document.title !== composed) {
+  if (document.title !== composed) {
     document.title = composed;
   }
 }

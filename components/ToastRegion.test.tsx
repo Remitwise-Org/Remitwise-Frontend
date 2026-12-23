@@ -5,7 +5,7 @@
 
 import React from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, act, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, act, waitFor, cleanup, within } from '@testing-library/react';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import { ToastProvider, useToast } from '@/lib/context/ToastContext';
 import ToastRegion from './ToastRegion';
@@ -251,10 +251,13 @@ describe('ToastRegion', () => {
     it('should render dismissed toasts in the history list', () => {
       const TestComponent = () => {
         const { toast, dismiss, history } = useToast();
-        const toastId = toast({ variant: 'success', title: 'History toast' });
+        const toastId = React.useRef('');
+        React.useEffect(() => {
+          toastId.current = toast({ variant: 'success', title: 'History toast' });
+        }, [toast]);
         return (
           <div>
-            <button onClick={() => dismiss(toastId)}>Dismiss</button>
+            <button onClick={() => dismiss(toastId.current)}>Dismiss</button>
             <ToastRegion />
             <div data-testid="history-count">{history.length}</div>
           </div>
@@ -274,10 +277,13 @@ describe('ToastRegion', () => {
     it('should remove toast when dismiss is called', () => {
       const TestComponent = () => {
         const { toast, dismiss } = useToast();
-        const toastId = toast({ variant: 'success', title: 'Test' });
+        const toastId = React.useRef('');
+        React.useEffect(() => {
+          toastId.current = toast({ variant: 'success', title: 'Test' });
+        }, [toast]);
         return (
           <div>
-            <button onClick={() => dismiss(toastId)}>Dismiss</button>
+            <button onClick={() => dismiss(toastId.current)}>Dismiss</button>
             <ToastRegion />
           </div>
         );
@@ -297,12 +303,16 @@ describe('ToastRegion', () => {
     it('should update toast count when toasts are dismissed', () => {
       const TestComponent = () => {
         const { toast, dismiss, toasts } = useToast();
-        const toastId1 = toast({ variant: 'info', title: 'Toast 1' });
-        const toastId2 = toast({ variant: 'info', title: 'Toast 2' });
+        const toastId1 = React.useRef('');
+        const toastId2 = React.useRef('');
+        React.useEffect(() => {
+          toastId1.current = toast({ variant: 'info', title: 'Toast 1' });
+          toastId2.current = toast({ variant: 'info', title: 'Toast 2' });
+        }, [toast]);
         return (
           <div>
-            <button onClick={() => dismiss(toastId1)}>Dismiss 1</button>
-            <button onClick={() => dismiss(toastId2)}>Dismiss 2</button>
+            <button onClick={() => dismiss(toastId1.current)}>Dismiss 1</button>
+            <button onClick={() => dismiss(toastId2.current)}>Dismiss 2</button>
             <ToastRegion />
             <div data-testid="toast-count">{toasts.length}</div>
           </div>
@@ -351,9 +361,10 @@ describe('ToastRegion', () => {
 
       const toasts = screen.getAllByRole('status');
       expect(toasts).toHaveLength(3);
-      expect(screen.getByText('Success')).toBeInTheDocument();
-      expect(screen.getByText('Error')).toBeInTheDocument();
-      expect(screen.getByText('Warning')).toBeInTheDocument();
+      const notifications = within(screen.getByLabelText('Notifications'));
+      expect(notifications.getByText('Success')).toBeInTheDocument();
+      expect(notifications.getByText('Error')).toBeInTheDocument();
+      expect(notifications.getByText('Warning')).toBeInTheDocument();
     });
 
     it('should render toasts with descriptions', () => {
