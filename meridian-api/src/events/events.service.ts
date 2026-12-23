@@ -6,6 +6,11 @@ import { AuditLog, AuditAction } from '../audit/audit-log.entity';
 import { AuditService } from '../audit/audit.service';
 import { Webhook } from './webhook.entity';
 import { LeaderboardProofService } from '../leaderboard/leaderboard-proof.service';
+import {
+  hashLeaf as sha256Leaf,
+  hashNode as sha256Node,
+  verifyMerkleProof as verifySha256Proof,
+} from '../leaderboard/leaderboard-merkle';
 import { CryptoProvider } from 'src/crypto/providers/crypto.provider';
 import { CorrelationIdStore } from '../common/correlation/correlation-id.store';
 import { CORRELATION_ID_RESPONSE_HEADER } from '../common/correlation/correlation-id.constants';
@@ -313,7 +318,7 @@ export class EventsService implements OnModuleInit {
 
     const leaf = leaves[index];
     const proof: string[] = [];
-    let currentLevel = [...leaves].map((value) => this.hashLeaf(value));
+    let currentLevel = [...leaves].map((value) => sha256Leaf(value));
     let currentIndex = index;
 
     while (currentLevel.length > 1) {
@@ -323,7 +328,7 @@ export class EventsService implements OnModuleInit {
       for (let i = 0; i < levelSize; i += 2) {
         const left = currentLevel[i];
         const right = currentLevel[i + 1] ?? left;
-        const combined = this.hashNode(left, right);
+        const combined = sha256Node(left, right);
         nextLevel.push(combined);
 
         if (i === currentIndex || i + 1 === currentIndex) {
@@ -354,22 +359,31 @@ export class EventsService implements OnModuleInit {
     return typeof value === 'string' ? value : null;
   }
 
-  verifyMerkleProof(leaf: string, proof: string[], root: string): boolean {
+  verifyMerkleProof(
+    leaf: string,
+    proof: string[],
+    root: string,
+    leafIndex?: number,
+  ): boolean {
     if (!leaf || !root) {
       return false;
     }
 
-    let candidates = [this.hashLeaf(leaf)];
+    if (leafIndex !== undefined) {
+      return verifySha256Proof(leaf, proof, root, leafIndex);
+    }
+
+    let candidates = [sha256Leaf(leaf)];
     for (const sibling of proof) {
       const nextCandidates: string[] = [];
       for (const candidate of candidates) {
-        nextCandidates.push(this.hashNode(candidate, sibling));
-        nextCandidates.push(this.hashNode(sibling, candidate));
+        nextCandidates.push(sha256Node(candidate, sibling));
+        nextCandidates.push(sha256Node(sibling, candidate));
       }
       candidates = nextCandidates;
     }
 
-    return candidates.includes(root);
+    return candidates.includes(root.toLowerCase());
   }
 
   async getLeaderboardProofs(limit = 10): Promise<{ root: string; entries: Array<AuditLog & { proof: MerkleProofResult | null }> }> {
@@ -387,28 +401,6 @@ export class EventsService implements OnModuleInit {
     const root = entries[0]?.proof?.root ?? '';
 
     return { root, entries };
-  }
-
-  private hashLeaf(value: string): string {
-    return this.simpleHash(value);
-  }
-
-  private hashNode(left: string, right: string): string {
-    return this.simpleHash(`${left}:${right}`);
-  }
-
-  private simpleHash(value: string): string {
-    let state = 0x811c9dc5;
-    let state2 = 0x811c9dc5;
-    for (let i = 0; i < value.length; i++) {
-      state ^= value.charCodeAt(i);
-      state = Math.imul(state, 0x01000193);
-      state2 ^= value.charCodeAt(i);
-      state2 = Math.imul(state2, 0x01000193);
-    }
-    const p1 = (state >>> 0).toString(16).padStart(8, '0');
-    const p2 = (state2 >>> 0).toString(16).padStart(8, '0');
-    return p1 + p2;
   }
 
   private async deliverWebhooks(

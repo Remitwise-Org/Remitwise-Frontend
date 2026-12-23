@@ -3,44 +3,157 @@ import { NextRequest, NextResponse } from 'next/server';
 /**
  * GET /api/pool/leaderboard
  *
- * Returns the weekly XP leaderboard ranked by descending XP. Each entry
- * includes a `verified` flag sourced from the Soroban identity contract and
- * an optional `onChainProof` Merkle hash so the UI can show the
- * "verified on-chain" indicator per row.
+ * Proxies the weekly XP leaderboard from meridian-api
+ * (`GET ${MERIDIAN_API_URL}/v1/leaderboard`) and returns each entry together
+ * with its SHA-256 Merkle proof. Clients must verify proofs against the epoch
+ * root fetched separately from `/api/pool/leaderboard/proof`.
  *
  * Query params:
- *   limit  – max entries to return (default 10, max 100)
- *   offset – pagination offset (default 0)
- *
- * While the Soroban RPC integration is being built, this returns a stable
- * mock dataset keyed to the `LEADERBOARD_MOCK` env var (set "false" to
- * return an empty list for empty-state testing).
+ *   limit  – max entries (integer 1-100, default 10)
+ *   offset – pagination offset (integer >= 0, default 0)
+ *   epoch  – optional epoch number (integer >= 1)
  */
+
+const DEFAULT_LIMIT = 10;
+const MAX_LIMIT = 100;
+
+interface ApiMerkleProof {
+  leaf: string;
+  proof: string[];
+  root: string;
+  leafIndex: number;
+  verified: boolean;
+}
+
+interface ApiRankingEntry {
+  rank: number;
+  address: string;
+  epoch?: number;
+  totalXp: number;
+  proof: ApiMerkleProof | null;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  address: string;
+  /** Display name or truncated wallet address */
+  name: string;
+  xp: number;
+  /** Formatted yield string e.g. "$1,250" */
+  yieldAmount: string;
+  /** True when the entry carries a valid proof structure from the API */
+  verified: boolean;
+  /** Merkle root / leaf hash from the API for this entry */
+  onChainProof: string | null;
+  /** SHA-256 Merkle inclusion proof for canonical(address, xp, epoch) */
+  proof: ApiMerkleProof | null;
+  epoch: number | null;
+}
+
+export interface LeaderboardResponse {
+  entries: LeaderboardEntry[];
+  total: number;
+}
+
+function parseInteger(raw: string | null, fallback: number): number | null {
+  if (raw === null) return fallback;
+  if (!/^-?\d+$/.test(raw)) return null;
+  return Number(raw);
+}
+
+function shortenAddress(address: string): string {
+  if (address.length <= 12) return address;
+  return `${address.slice(0, 4)}…${address.slice(-4)}`;
+}
+
+function getApiBaseUrl(): string | null {
+  const base = process.env.MERIDIAN_API_URL ?? process.env.NEXT_PUBLIC_MERIDIAN_API_URL;
+  if (!base) return null;
+  return base.replace(/\/+$/, '');
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = req.nextUrl;
-    const limit = Math.min(Number(searchParams.get('limit') ?? '10'), 100);
-    const offset = Number(searchParams.get('offset') ?? '0');
 
-    const useMock = process.env.LEADERBOARD_MOCK !== 'false';
-
-    if (useMock) {
-      const all: LeaderboardEntry[] = MOCK_ENTRIES;
-      const page = all.slice(offset, offset + limit);
-
+    const limit = parseInteger(searchParams.get('limit'), DEFAULT_LIMIT);
+    if (limit === null || limit < 1 || limit > MAX_LIMIT) {
       return NextResponse.json(
-        { entries: page, total: all.length } satisfies LeaderboardResponse,
-        {
-          headers: {
-            'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=30',
-          },
-        },
+        { error: `limit must be an integer between 1 and ${MAX_LIMIT}` },
+        { status: 400 },
       );
     }
 
-    // TODO: replace with Soroban RPC + Supabase leaderboard query (issue #20)
+    const offset = parseInteger(searchParams.get('offset'), 0);
+    if (offset === null || offset < 0) {
+      return NextResponse.json(
+        { error: 'offset must be an integer greater than or equal to 0' },
+        { status: 400 },
+      );
+    }
+
+    const epochParam = searchParams.get('epoch');
+    let epoch: number | null = null;
+    if (epochParam !== null) {
+      const parsedEpoch = parseInteger(epochParam, 0);
+      if (parsedEpoch === null || parsedEpoch < 1) {
+        return NextResponse.json(
+          { error: 'epoch must be an integer greater than or equal to 1' },
+          { status: 400 },
+        );
+      }
+      epoch = parsedEpoch;
+    }
+
+    const apiBase = getApiBaseUrl();
+    if (!apiBase) {
+      return NextResponse.json(
+        { error: 'Leaderboard API is not configured' },
+        { status: 503 },
+      );
+    }
+
+    const upstreamUrl = new URL(`${apiBase}/v1/leaderboard`);
+    upstreamUrl.searchParams.set('limit', String(limit));
+    upstreamUrl.searchParams.set('offset', String(offset));
+    if (epoch !== null) {
+      upstreamUrl.searchParams.set('epoch', String(epoch));
+    }
+
+    const upstream = await fetch(upstreamUrl.toString(), {
+      headers: { accept: 'application/json' },
+      cache: 'no-store',
+    });
+
+    if (!upstream.ok) {
+      return NextResponse.json(
+        { error: `Leaderboard upstream returned ${upstream.status}` },
+        { status: 502 },
+      );
+    }
+
+    const payload = (await upstream.json()) as ApiRankingEntry[];
+    if (!Array.isArray(payload)) {
+      return NextResponse.json(
+        { error: 'Leaderboard upstream returned an invalid payload' },
+        { status: 502 },
+      );
+    }
+
+    const entries: LeaderboardEntry[] = payload.map((row) => ({
+      rank: Number(row.rank),
+      address: row.address,
+      name: shortenAddress(row.address),
+      xp: Number(row.totalXp),
+      yieldAmount: '',
+      verified: Boolean(row.proof?.verified),
+      onChainProof: row.proof?.leaf ?? row.proof?.root ?? null,
+      proof: row.proof ?? null,
+      epoch: row.epoch ?? epoch,
+    }));
+
     return NextResponse.json(
-      { entries: [], total: 0 } satisfies LeaderboardResponse,
+      { entries, total: offset + entries.length } satisfies LeaderboardResponse,
       {
         headers: {
           'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=30',
@@ -52,110 +165,3 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Failed to fetch leaderboard' }, { status: 500 });
   }
 }
-
-export interface LeaderboardEntry {
-  rank: number;
-  /** Display name or truncated wallet address */
-  name: string;
-  xp: number;
-  /** Formatted yield string e.g. "$1,250" */
-  yieldAmount: string;
-  /** True when the identity contract has verified this wallet */
-  verified: boolean;
-  /**
-   * Merkle-proof hash from the prize_pool settlement tx for this entry.
-   * Null until the backend claim-submission service (issue #20) provides it.
-   */
-  onChainProof: string | null;
-}
-
-export interface LeaderboardResponse {
-  entries: LeaderboardEntry[];
-  total: number;
-}
-
-// ---------------------------------------------------------------------------
-// Stable mock data — mirrors README prize table + identity section
-// ---------------------------------------------------------------------------
-const MOCK_ENTRIES: LeaderboardEntry[] = [
-  {
-    rank: 1,
-    name: 'Alex Chen',
-    xp: 15420,
-    yieldAmount: '$1,250',
-    verified: true,
-    onChainProof: 'a3f8b2c1d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1',
-  },
-  {
-    rank: 2,
-    name: 'Sarah Williams',
-    xp: 14890,
-    yieldAmount: '$1,180',
-    verified: true,
-    onChainProof: 'b4e9c3d2e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0b2',
-  },
-  {
-    rank: 3,
-    name: 'Marcus Johnson',
-    xp: 13650,
-    yieldAmount: '$1,095',
-    verified: false,
-    onChainProof: null,
-  },
-  {
-    rank: 4,
-    name: 'Emma Davis',
-    xp: 12340,
-    yieldAmount: '$987',
-    verified: true,
-    onChainProof: 'c5f0d4e3f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0c3',
-  },
-  {
-    rank: 5,
-    name: 'James Wilson',
-    xp: 11890,
-    yieldAmount: '$945',
-    verified: false,
-    onChainProof: null,
-  },
-  {
-    rank: 6,
-    name: 'Priya Patel',
-    xp: 10750,
-    yieldAmount: '$860',
-    verified: true,
-    onChainProof: 'd6a1e5f4a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0d4',
-  },
-  {
-    rank: 7,
-    name: 'Yuki Tanaka',
-    xp: 9830,
-    yieldAmount: '$786',
-    verified: false,
-    onChainProof: null,
-  },
-  {
-    rank: 8,
-    name: 'Carlos Rivera',
-    xp: 8920,
-    yieldAmount: '$714',
-    verified: true,
-    onChainProof: 'e7b2f6a5b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0e5',
-  },
-  {
-    rank: 9,
-    name: 'Amara Osei',
-    xp: 8100,
-    yieldAmount: '$648',
-    verified: false,
-    onChainProof: null,
-  },
-  {
-    rank: 10,
-    name: 'Nina Kowalski',
-    xp: 7540,
-    yieldAmount: '$603',
-    verified: true,
-    onChainProof: 'f8c3a7b6c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0f6',
-  },
-];
