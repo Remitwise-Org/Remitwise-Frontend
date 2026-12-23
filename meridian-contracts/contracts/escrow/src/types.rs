@@ -33,6 +33,10 @@ pub struct EscrowData {
     pub created_at: u64,
     pub release_time_lock: Option<u64>,
     pub participants: Vec<Address>,
+    pub token: Address,
+    pub depositor: Address,
+    pub beneficiary: Address,
+    pub fee_recipient: Address,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
