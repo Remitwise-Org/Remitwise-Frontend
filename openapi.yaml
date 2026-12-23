@@ -480,23 +480,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
-    get:
-      summary: "V1 Bills (GET)"
-      description: Route contract for /v1/bills. See the corresponding app/api route handler for request and response details.
-      responses:
-        '200':
-          description: Successful response
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-        default:
-          description: Error response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
   /v1/bills/{id}/pay:
     post:
       summary: Pay a Bill
@@ -673,23 +656,6 @@ paths:
                 $ref: '#/components/schemas/XdrResponse'
         default:
           description: Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
-    get:
-      summary: "V1 Insurance (GET)"
-      description: Route contract for /v1/insurance. See the corresponding app/api route handler for request and response details.
-      responses:
-        '200':
-          description: Successful response
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-        default:
-          description: Error response
           content:
             application/json:
               schema:
@@ -1697,24 +1663,6 @@ paths:
     get:
       summary: "Goals (GET)"
       description: Route contract for /goals. See the corresponding app/api route handler for request and response details.
-      responses:
-        '200':
-          description: Successful response
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: true
-        default:
-          description: Error response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiError'
-  /insights:
-    get:
-      summary: "Insights (GET)"
-      description: Route contract for /insights. See the corresponding app/api route handler for request and response details.
       responses:
         '200':
           description: Successful response

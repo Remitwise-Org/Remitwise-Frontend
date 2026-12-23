@@ -4,7 +4,77 @@
  */
 
 
+/** OneOf type helpers */
+type Without<T, U> = { [P in Exclude<keyof T, keyof U>]?: never };
+type XOR<T, U> = (T | U) extends object ? (Without<T, U> & U) | (Without<U, T> & T) : T | U;
+type OneOf<T extends any[]> = T extends [infer Only] ? Only : T extends [infer A, infer B, ...infer Rest] ? OneOf<[XOR<A, B>, ...Rest]> : never;
+
 export interface paths {
+  "/insights": {
+    /**
+     * Get authenticated financial insights
+     * @description Aggregates payment, bill, savings-goal, and active-policy data for the
+     * authenticated wallet. `savingsTotal` is the current goal balance and
+     * `insuranceTotal` is the current monthly premium total; neither has
+     * historical activity timestamps. Paid bills are grouped by their due
+     * date because the bill model does not expose a paid-at timestamp.
+     * When one or more data sources fail, the response remains successful
+     * with `partial: true` and identifies the failed sources.
+     */
+    get: {
+      parameters: {
+        query?: {
+          period?: "current_month" | "last_3_months" | "last_year";
+        };
+      };
+      responses: {
+        /** @description Aggregated insights; may contain partial data. */
+        200: {
+          content: {
+            "application/json": {
+              /** @enum {string} */
+              period: "current_month" | "last_3_months" | "last_year";
+              spendingTotal: number;
+              savingsTotal: number;
+              billsTotal: number;
+              unpaidBillsTotal: number;
+              insuranceTotal: number;
+              counts: {
+                payments: number;
+                paidBills: number;
+                unpaidBills: number;
+                activePolicies: number;
+                savingsGoals: number;
+              };
+              breakdown: {
+                [key: string]: number;
+              };
+              /** @description Payment totals keyed by YYYY-MM. */
+              trend: {
+                [key: string]: number;
+              };
+              /** @description Payment counts keyed by YYYY-MM. */
+              trendCounts: {
+                [key: string]: number;
+              };
+              partial: boolean;
+              failedSources: ("payments" | "bills" | "policies" | "goals")[];
+            };
+          };
+        };
+        /** @description Unsupported period. */
+        400: {
+          content: never;
+        };
+        /** @description Authentication required. */
+        401: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
   "/anchor/deposit": {
     /**
      * Start anchor deposit flow
@@ -259,6 +329,46 @@ export interface paths {
     };
   };
   "/v1/bills": {
+    /**
+     * List Bills
+     * @description Returns all bills without pagination parameters, or one cursor-paginated page when limit or cursor is supplied.
+     */
+    get: {
+      parameters: {
+        query?: {
+          limit?: number;
+          cursor?: string;
+        };
+      };
+      responses: {
+        /** @description Bill list or paginated bill page */
+        200: {
+          content: {
+            "application/json": OneOf<[{
+              bills?: {
+                  id?: string;
+                  /** Format: date-time */
+                  dueDate?: string;
+                }[];
+            }, {
+              data: {
+                  id?: string;
+                  /** Format: date-time */
+                  dueDate?: string;
+                }[];
+              nextCursor?: string;
+              hasMore: boolean;
+            }]>;
+          };
+        };
+        /** @description Invalid pagination limit or cursor */
+        400: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
     /** Create a new Bill */
     post: {
       requestBody: {
@@ -356,6 +466,46 @@ export interface paths {
     };
   };
   "/v1/insurance": {
+    /**
+     * List Active Insurance Policies
+     * @description Returns all active policies without pagination parameters, or one cursor-paginated page when limit or cursor is supplied.
+     */
+    get: {
+      parameters: {
+        query?: {
+          limit?: number;
+          cursor?: string;
+        };
+      };
+      responses: {
+        /** @description Policy list or paginated policy page */
+        200: {
+          content: {
+            "application/json": OneOf<[{
+              policies?: {
+                  id?: string;
+                  /** Format: date-time */
+                  nextPaymentDate?: string;
+                }[];
+            }, {
+              data: {
+                  id?: string;
+                  /** Format: date-time */
+                  nextPaymentDate?: string;
+                }[];
+              nextCursor?: string;
+              hasMore: boolean;
+            }]>;
+          };
+        };
+        /** @description Invalid pagination limit or cursor */
+        400: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
     /** Create Insurance Policy */
     post: {
       requestBody: {
@@ -504,6 +654,2036 @@ export interface paths {
           };
         };
         /** @description Error */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/.well-known/openapi": {
+    /**
+     * .well known Openapi (GET)
+     * @description Route contract for /.well-known/openapi. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/admin/audit": {
+    /**
+     * Admin Audit (GET)
+     * @description Route contract for /admin/audit. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/admin/users": {
+    /**
+     * Admin Users (GET)
+     * @description Route contract for /admin/users. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/anchor/rates": {
+    /**
+     * Anchor Rates (GET)
+     * @description Route contract for /anchor/rates. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/auth/login": {
+    /**
+     * Auth Login (POST)
+     * @description Route contract for /auth/login. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/auth/logout-all": {
+    /**
+     * Auth Logout all (POST)
+     * @description Route contract for /auth/logout-all. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/auth/logout": {
+    /**
+     * Auth Logout (POST)
+     * @description Route contract for /auth/logout. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/auth/me": {
+    /**
+     * Auth Me (GET)
+     * @description Route contract for /auth/me. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/auth/nonce": {
+    /**
+     * Auth Nonce (GET)
+     * @description Route contract for /auth/nonce. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * Auth Nonce (POST)
+     * @description Route contract for /auth/nonce. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/auth/refresh": {
+    /**
+     * Auth Refresh (POST)
+     * @description Route contract for /auth/refresh. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/auth/verify": {
+    /**
+     * Auth Verify (POST)
+     * @description Route contract for /auth/verify. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/bills/{id}": {
+    /**
+     * Bills Id (GET)
+     * @description Route contract for /bills/{id}. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/bills": {
+    /**
+     * Bills (GET)
+     * @description Route contract for /bills. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * Bills (POST)
+     * @description Route contract for /bills. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/bills/total-unpaid": {
+    /**
+     * Bills Total unpaid (GET)
+     * @description Route contract for /bills/total-unpaid. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/cache/invalidate": {
+    /**
+     * Cache Invalidate (GET)
+     * @description Route contract for /cache/invalidate. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * Cache Invalidate (POST)
+     * @description Route contract for /cache/invalidate. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/csp-report": {
+    /**
+     * Csp report (POST)
+     * @description Route contract for /csp-report. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/dashboard": {
+    /**
+     * Dashboard (GET)
+     * @description Route contract for /dashboard. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/docs/spec": {
+    /**
+     * Docs Spec (GET)
+     * @description Route contract for /docs/spec. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/family/members/{id}/check": {
+    /**
+     * Family Members Id Check (GET)
+     * @description Route contract for /family/members/{id}/check. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/family/members/{id}/limit": {
+    /**
+     * Family Members Id Limit (PUT)
+     * @description Route contract for /family/members/{id}/limit. See the corresponding app/api route handler for request and response details.
+     */
+    put: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * Family Members Id Limit (POST)
+     * @description Route contract for /family/members/{id}/limit. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/family/members/{id}": {
+    /**
+     * Family Members Id (GET)
+     * @description Route contract for /family/members/{id}. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/family/members": {
+    /**
+     * Family Members (GET)
+     * @description Route contract for /family/members. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * Family Members (POST)
+     * @description Route contract for /family/members. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/family": {
+    /**
+     * Family (GET)
+     * @description Route contract for /family. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * Family (POST)
+     * @description Route contract for /family. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/goals/{id}/add": {
+    /**
+     * Goals Id Add (POST)
+     * @description Route contract for /goals/{id}/add. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/goals/{id}/completed": {
+    /**
+     * Goals Id Completed (GET)
+     * @description Route contract for /goals/{id}/completed. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/goals/{id}/lock": {
+    /**
+     * Goals Id Lock (POST)
+     * @description Route contract for /goals/{id}/lock. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/goals/{id}": {
+    /**
+     * Goals Id (GET)
+     * @description Route contract for /goals/{id}. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/goals/{id}/unlock": {
+    /**
+     * Goals Id Unlock (POST)
+     * @description Route contract for /goals/{id}/unlock. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/goals/{id}/withdraw": {
+    /**
+     * Goals Id Withdraw (POST)
+     * @description Route contract for /goals/{id}/withdraw. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/goals": {
+    /**
+     * Goals (GET)
+     * @description Route contract for /goals. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * Goals (POST)
+     * @description Route contract for /goals. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/insurance/{id}": {
+    /**
+     * Insurance Id (GET)
+     * @description Route contract for /insurance/{id}. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/insurance/reminders": {
+    /**
+     * Insurance Reminders (GET)
+     * @description Route contract for /insurance/reminders. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/insurance": {
+    /**
+     * Insurance (GET)
+     * @description Route contract for /insurance. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * Insurance (POST)
+     * @description Route contract for /insurance. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/insurance/total-premium": {
+    /**
+     * Insurance Total premium (GET)
+     * @description Route contract for /insurance/total-premium. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/metrics": {
+    /**
+     * Metrics (GET)
+     * @description Route contract for /metrics. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/protected/example-refresh": {
+    /**
+     * Protected Example refresh (GET)
+     * @description Route contract for /protected/example-refresh. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/protected/example-require-auth": {
+    /**
+     * Protected Example require auth (GET)
+     * @description Route contract for /protected/example-require-auth. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/remittance/history": {
+    /**
+     * Remittance History (GET)
+     * @description Route contract for /remittance/history. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/remittance/recurring/{id}": {
+    /**
+     * Remittance Recurring Id (DELETE)
+     * @description Route contract for /remittance/recurring/{id}. See the corresponding app/api route handler for request and response details.
+     */
+    delete: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * Remittance Recurring Id (PATCH)
+     * @description Route contract for /remittance/recurring/{id}. See the corresponding app/api route handler for request and response details.
+     */
+    patch: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/remittance/recurring/{id}/runs": {
+    /**
+     * Remittance Recurring Id Runs (GET)
+     * @description Route contract for /remittance/recurring/{id}/runs. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/remittance/recurring": {
+    /**
+     * Remittance Recurring (GET)
+     * @description Route contract for /remittance/recurring. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * Remittance Recurring (POST)
+     * @description Route contract for /remittance/recurring. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/send": {
+    /**
+     * Send (POST)
+     * @description Route contract for /send. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/split": {
+    /**
+     * Split (GET)
+     * @description Route contract for /split. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * Split (POST)
+     * @description Route contract for /split. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/swap/build": {
+    /**
+     * Swap Build (POST)
+     * @description Route contract for /swap/build. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/swap/quote": {
+    /**
+     * Swap Quote (GET)
+     * @description Route contract for /swap/quote. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/user/preferences": {
+    /**
+     * User Preferences (GET)
+     * @description Route contract for /user/preferences. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * User Preferences (PATCH)
+     * @description Route contract for /user/preferences. See the corresponding app/api route handler for request and response details.
+     */
+    patch: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/user/profile": {
+    /**
+     * User Profile (GET)
+     * @description Route contract for /user/profile. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/v1/admin/anchor/reconcile": {
+    /**
+     * V1 Admin Anchor Reconcile (POST)
+     * @description Route contract for /v1/admin/anchor/reconcile. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/v1/admin/cache/clear": {
+    /**
+     * V1 Admin Cache Clear (POST)
+     * @description Route contract for /v1/admin/cache/clear. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/v1/admin/webhooks/dlq/{id}/replay": {
+    /**
+     * V1 Admin Webhooks Dlq Id Replay (POST)
+     * @description Route contract for /v1/admin/webhooks/dlq/{id}/replay. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      parameters: {
+        path: {
+          id: string;
+        };
+      };
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/v1/admin/webhooks/process": {
+    /**
+     * V1 Admin Webhooks Process (POST)
+     * @description Route contract for /v1/admin/webhooks/process. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/v1/anchor/deposit": {
+    /**
+     * V1 Anchor Deposit (POST)
+     * @description Route contract for /v1/anchor/deposit. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/v1/anchor/rates": {
+    /**
+     * V1 Anchor Rates (GET)
+     * @description Route contract for /v1/anchor/rates. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/v1/anchor/withdraw": {
+    /**
+     * V1 Anchor Withdraw (POST)
+     * @description Route contract for /v1/anchor/withdraw. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/v1/health": {
+    /**
+     * V1 Health (GET)
+     * @description Route contract for /v1/health. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/v1/remittance/emergency/build": {
+    /**
+     * V1 Remittance Emergency Build (POST)
+     * @description Route contract for /v1/remittance/emergency/build. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/v1/remittance/history/export": {
+    /**
+     * V1 Remittance History Export (GET)
+     * @description Route contract for /v1/remittance/history/export. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/v1/tutorials/{tutorialId}/progress": {
+    /**
+     * V1 Tutorials TutorialId Progress (GET)
+     * @description Route contract for /v1/tutorials/{tutorialId}/progress. See the corresponding app/api route handler for request and response details.
+     */
+    get: {
+      parameters: {
+        path: {
+          tutorialId: string;
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+    /**
+     * V1 Tutorials TutorialId Progress (PUT)
+     * @description Route contract for /v1/tutorials/{tutorialId}/progress. See the corresponding app/api route handler for request and response details.
+     */
+    put: {
+      parameters: {
+        path: {
+          tutorialId: string;
+        };
+      };
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
+        default: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
+  "/webhooks/anchor": {
+    /**
+     * Webhooks Anchor (POST)
+     * @description Route contract for /webhooks/anchor. See the corresponding app/api route handler for request and response details.
+     */
+    post: {
+      requestBody?: {
+        content: {
+          "application/json": {
+            [key: string]: unknown;
+          };
+        };
+      };
+      responses: {
+        /** @description Successful response */
+        200: {
+          content: {
+            "application/json": {
+              [key: string]: unknown;
+            };
+          };
+        };
+        /** @description Error response */
         default: {
           content: {
             "application/json": components["schemas"]["ApiError"];
