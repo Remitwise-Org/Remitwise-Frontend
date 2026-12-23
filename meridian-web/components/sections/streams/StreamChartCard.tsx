@@ -1,15 +1,17 @@
-// meridian-web/components/sections/stream/StreamChartCard.tsx
+// meridian-web/components/sections/streams/StreamChartCard.tsx
 "use client";
 
 import React from "react";
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 
+const SECONDS_IN_YEAR = 365 * 24 * 60 * 60;
+
 interface ChartProps {
-  salary: number;
-  ratePerSecond: number;
+  salary?: number;
+  ratePerSecond?: number;
 }
 
-export default function StreamChartCard({ salary, ratePerSecond }: ChartProps) {
+export default function StreamChartCard({ salary = 60000, ratePerSecond = salary / SECONDS_IN_YEAR }: ChartProps) {
   // Generate 6 chronological increments representing accrued earnings over a 12-hour window
   const chartData = [
     { name: "0h", earnings: 0 },
