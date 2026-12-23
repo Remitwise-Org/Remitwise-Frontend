@@ -36,7 +36,9 @@ describe("useTitle stacking behaviour", () => {
         const hooks = titles.map((t) => renderHook(() => useTitle(t)));
         
         const expectedComposed = titles.map(t => t.trim()).filter(Boolean).join(" | ");
-        expect(document.title).toBe(expectedComposed);
+        // HTML document.title collapses ASCII whitespace when read back.
+        const normalize = (value: string) => value.replace(/[\t\n\f\r ]+/g, " ").trim();
+        expect(document.title).toBe(normalize(expectedComposed));
         
         // Unmount them in random order? For deterministic, unmount them in reverse order
         // simulating normal React unmount (child unmounts first? Actually, parents unmounting unmounts children too).
@@ -45,7 +47,7 @@ describe("useTitle stacking behaviour", () => {
           hook.unmount();
           const remaining = titles.slice(i + 1).map(t => t.trim()).filter(Boolean);
           const expectedRemaining = remaining.length > 0 ? remaining.join(" | ") : "";
-          expect(document.title).toBe(expectedRemaining);
+          expect(document.title).toBe(normalize(expectedRemaining));
         });
       })
     );
