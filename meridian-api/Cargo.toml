@@ -6,6 +6,8 @@ description = "Meridian API authentication and amount precision modules"
 license = "MIT"
 
 [dependencies]
+hmac = "0.12"
+sha2 = "0.10"
 
 [dev-dependencies]
 

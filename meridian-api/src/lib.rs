@@ -7,6 +7,8 @@
 //! - **[`auth`]** — sign-in, refresh, verification, logout, and account
 //!   recovery flows that are safe across expiry, retries, multiple tabs,
 //!   and device changes.
+//! - **[`pagination`]** — scope-safe cursor pagination whose cursors
+//!   are sealed with HMAC-SHA256 tags and bounded by an expiry window.
 //!
 //! # Design invariants
 //!
@@ -21,3 +23,4 @@
 
 pub mod amount;
 pub mod auth;
+pub mod pagination;
