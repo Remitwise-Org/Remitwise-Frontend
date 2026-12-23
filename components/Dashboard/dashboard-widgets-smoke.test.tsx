@@ -80,7 +80,7 @@ describe('dashboard widget render smoke tests', () => {
   })
 
   it('mounts RecentTransactionsWidget with its density provider', () => {
-    expect(() => renderWithProviders(<RecentTransactionsWidget />)).not.toThrow()
+    expect(() => renderWithProviders(<RecentTransactionsWidget transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)).not.toThrow()
 
     expect(screen.getByRole('heading', { name: /recent transactions/i })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /view all/i })).toBeInTheDocument()

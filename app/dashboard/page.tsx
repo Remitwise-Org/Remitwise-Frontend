@@ -3,9 +3,11 @@
 import { useState, useEffect } from 'react';
 import { Send, PiggyBank, FileText, Shield, RefreshCw, X } from 'lucide-react';
 import StatCard from '@/components/Dashboard/StatCard';
+import RecentTransactionsWidget from '@/components/Dashboard/RecentTransactionsWidget';
 import { SkeletonGroup, SkeletonCard } from '@/components/ui/Skeleton';
 import { useStaleFetch } from '@/lib/hooks/useStaleFetch';
 import type { DashboardResponse } from '@/lib/types/dashboard';
+import { mapRemittanceTransactions } from '@/lib/dashboard-recent-transactions';
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -94,7 +96,6 @@ function StatGrid({ data }: { data: DashboardResponse }) {
         detail2={policiesCount}
       />
     </div>
-    </div>
   );
 }
 
@@ -168,6 +169,15 @@ export default function DashboardPage() {
 
   const [staleDismissed, setStaleDismissed] = useStaleDismiss(isStale);
 
+  // Extract mapped transactions for the widget; handle section status
+  const recentTransactions = data?.remittance.status === 'ok'
+    ? mapRemittanceTransactions(data.remittance.recentTransactions ?? [])
+    : [];
+
+  const isLoading = state === 'loading';
+  const hasError = state === 'error';
+  const isReady = state === 'ready' || state === 'stale';
+
   return (
     <div className="p-6 space-y-4">
       {isStale && !staleDismissed && (
@@ -175,18 +185,20 @@ export default function DashboardPage() {
           onDismiss={() => setStaleDismissed(true)}
           onRefresh={load}
         />
-      )}
+      )
 
-      {state === 'loading' && <LoadingSkeleton />}
+      {isLoading && <LoadingSkeleton />}
 
-      {state === 'error' && <ErrorState onRetry={load} />}
+      {hasError && <ErrorState onRetry={load} />}
 
-      {(state === 'ready' || state === 'stale') && data && (
+      {(isReady || isStale) && data && (
         <>
           <StatGrid data={data} />
           {data.meta.cachedAt && (
             <p className="text-xs text-gray-500">{relativeTime(data.meta.cachedAt)}</p>
           )}
+          {/* Mount the Recent Transactions Widget */}
+          {isReady && <RecentTransactionsWidget transactions={recentTransactions} />}
         </>
       )}
     </div>
