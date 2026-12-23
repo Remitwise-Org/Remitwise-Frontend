@@ -1,14 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const { getAllBills, getActivePolicies } = vi.hoisted(() => ({
+const { getAllBills, getActivePolicies, requireAuth } = vi.hoisted(() => ({
   getAllBills: vi.fn(),
   getActivePolicies: vi.fn(),
+  requireAuth: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({
   withAuth: (handler: (request: NextRequest, session: string) => Promise<Response>) =>
     (request: NextRequest) => handler(request, "GABC"),
+}));
+
+vi.mock("@/lib/session", () => ({
+  requireAuth,
 }));
 
 vi.mock("@/lib/contracts/bill-payments", async (importOriginal) => ({
@@ -35,6 +40,7 @@ describe("bill and insurance list pagination", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    requireAuth.mockResolvedValue({ address: owner });
     getAllBills.mockResolvedValue(bills);
     getActivePolicies.mockResolvedValue(policies);
   });
@@ -65,9 +71,7 @@ describe("bill and insurance list pagination", () => {
     expect(invalid.status).toBe(400);
 
     const v1 = await import("@/app/api/v1/bills/route");
-    const v1Response = await v1.GET(new NextRequest("http://localhost/api/v1/bills?limit=2", {
-      headers: { "x-user": owner },
-    }));
+    const v1Response = await v1.GET(new NextRequest("http://localhost/api/v1/bills?limit=2"));
     expect(await v1Response.json()).toMatchObject({
       data: [bills[1], bills[0]],
       nextCursor: "bill-b",
@@ -101,13 +105,39 @@ describe("bill and insurance list pagination", () => {
 
     const v1 = await import("@/app/api/v1/insurance/route");
     const v1Response = await v1.GET(new NextRequest(
-      "http://localhost/api/v1/insurance?limit=2",
-      { headers: { "x-user": owner } }
+      "http://localhost/api/v1/insurance?limit=2"
     ));
     expect(await v1Response.json()).toMatchObject({
       data: [policies[1], policies[0]],
       nextCursor: "policy-b",
       hasMore: true,
     });
+  });
+
+  it("rejects spoofed x-user headers on v1 routes with 401", async () => {
+    requireAuth.mockRejectedValue(
+      new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const v1Bills = await import("@/app/api/v1/bills/route");
+    const billsResponse = await v1Bills.GET(
+      new NextRequest("http://localhost/api/v1/bills", {
+        headers: { "x-user": owner },
+      }),
+    );
+    expect(billsResponse.status).toBe(401);
+    expect(getAllBills).not.toHaveBeenCalled();
+
+    const v1Insurance = await import("@/app/api/v1/insurance/route");
+    const insuranceResponse = await v1Insurance.GET(
+      new NextRequest("http://localhost/api/v1/insurance", {
+        headers: { "x-user": owner },
+      }),
+    );
+    expect(insuranceResponse.status).toBe(401);
+    expect(getActivePolicies).not.toHaveBeenCalled();
   });
 });

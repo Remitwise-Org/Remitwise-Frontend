@@ -2,7 +2,7 @@
   "errors": {
     "missing_signature": "Signature manquante",
     "invalid_signature": "Signature invalide",
-    "unauthorized_missing_header": "Non autorisé : en-tête x-user manquant ou invalide",
+    "unauthorized_missing_header": "Non autorisé : session manquante ou invalide",
     "unauthorized": "Session expirée. Veuillez vous reconnecter.",
     "invalid_name": "Nom invalide",
     "invalid_coverage_type": "Type de couverture invalide",

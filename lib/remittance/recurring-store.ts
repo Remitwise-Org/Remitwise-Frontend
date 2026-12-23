@@ -10,7 +10,8 @@ export interface PendingRecurringRun {
   scheduleId: string;
   dueAt: Date;
   recipientAddress: string;
-  amount: number;
+  /** Amount in integer stroops. Format with `fromStroops()` at the API edge. */
+  amountStroops: bigint;
   currency: string;
   status: 'pending';
   createdAt: Date;
@@ -46,6 +47,14 @@ export interface IRecurringRemittanceStore {
   clear(): Promise<void>;
 }
 
+/**
+ * Converts a positive decimal amount from the API into integer stroops.
+ * Stellar amounts carry at most 7 decimal places.
+ */
+export function amountToStroops(amount: number): bigint {
+  return toStroops(amount.toFixed(7));
+}
+
 export function validateRecurringRemittanceInput(data: { recipientAddress?: string; amount?: number; currency?: string; frequency?: string; }) {
   if (data.recipientAddress !== undefined && !StrKey.isValidEd25519PublicKey(data.recipientAddress)) throw new Error('Invalid recipientAddress');
   if (data.amount !== undefined && (typeof data.amount !== 'number' || data.amount <= 0)) throw new Error('Invalid amount');
@@ -72,7 +81,7 @@ export class InMemoryRecurringRemittanceStore implements IRecurringRemittanceSto
 
     const id = crypto.randomUUID();
     const createdAt = new Date();
-    const nextRunAt = computeNextRunAt(createdAt, data.frequency);
+    const amountStroops = amountToStroops(data.amount);
     const amountStroops = toStroops(String(data.amount));
     const nextRunAt = computeNextRunAt(data.frequency, createdAt);
 
@@ -112,11 +121,14 @@ export class InMemoryRecurringRemittanceStore implements IRecurringRemittanceSto
     const idx = this.schedules.findIndex(s => s.id === id);
     if (idx === -1) return null;
 
+    const current = this.schedules[idx];
+    const amountStroops =
+      updates.amount != null ? amountToStroops(updates.amount) : current.amountStroops;
     const updated: RecurringRemittance = {
-      ...this.schedules[idx],
+      ...current,
       ...updates,
-      amountStroops: updates.amount != null ? toStroops(String(updates.amount)) : this.schedules[idx].amountStroops,
-      amount: updates.amount != null ? fromStroops(toStroops(String(updates.amount))) : this.schedules[idx].amount,
+      amountStroops,
+      amount: fromStroops(amountStroops),
     };
 
     if (updates.frequency) {
@@ -166,7 +178,7 @@ export class InMemoryRecurringRemittanceStore implements IRecurringRemittanceSto
       scheduleId: schedule.id,
       dueAt: new Date(dueAt),
       recipientAddress: current.recipientAddress,
-      amount: current.amount,
+      amountStroops: current.amountStroops,
       currency: current.currency,
       status: 'pending',
       createdAt: new Date(),
@@ -221,7 +233,7 @@ export class PrismaRecurringRemittanceStore implements IRecurringRemittanceStore
       data: {
         userAddress: data.userAddress,
         recipientAddress: data.recipientAddress,
-        amount: data.amount,
+        amountStroops: amountToStroops(data.amount),
         currency: data.currency,
         frequency: data.frequency,
         nextRunAt,
@@ -258,7 +270,11 @@ export class PrismaRecurringRemittanceStore implements IRecurringRemittanceStore
   ): Promise<RecurringRemittance | null> {
     validateRecurringRemittanceInput(updates);
 
-    const updateData: any = { ...updates };
+    const { amount, ...rest } = updates;
+    const updateData: any = { ...rest };
+    if (amount != null) {
+      updateData.amountStroops = amountToStroops(amount);
+    }
 
     if (updates.frequency) {
       updateData.nextRunAt = computeNextRunAt(updates.frequency, new Date());
@@ -302,7 +318,7 @@ export class PrismaRecurringRemittanceStore implements IRecurringRemittanceStore
             id: schedule.id,
             nextRunAt: dueAt,
             recipientAddress: schedule.recipientAddress,
-            amount: schedule.amount,
+            amountStroops: schedule.amountStroops,
             currency: schedule.currency,
             frequency: schedule.frequency,
           },
@@ -319,7 +335,7 @@ export class PrismaRecurringRemittanceStore implements IRecurringRemittanceStore
             scheduleId: schedule.id,
             dueAt,
             recipientAddress: schedule.recipientAddress,
-            amount: schedule.amount,
+            amountStroops: schedule.amountStroops,
             currency: schedule.currency,
           },
         });
@@ -357,7 +373,7 @@ export class PrismaRecurringRemittanceStore implements IRecurringRemittanceStore
       scheduleId: record.scheduleId,
       dueAt: record.dueAt,
       recipientAddress: record.recipientAddress,
-      amount: record.amount,
+      amountStroops: record.amountStroops,
       currency: record.currency,
       status: 'pending',
       createdAt: record.createdAt,
@@ -373,7 +389,8 @@ export class PrismaRecurringRemittanceStore implements IRecurringRemittanceStore
       id: record.id,
       userAddress: record.userAddress,
       recipientAddress: record.recipientAddress,
-      amount: record.amount,
+      amountStroops: record.amountStroops,
+      amount: fromStroops(record.amountStroops),
       currency: record.currency,
       frequency: record.frequency as 'weekly' | 'biweekly' | 'monthly',
       nextRunAt: record.nextRunAt,

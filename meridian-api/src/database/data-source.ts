@@ -7,6 +7,19 @@ import { DataSource } from 'typeorm';
 loadDotenv({ path: `.env.${process.env.NODE_ENV || 'development'}` });
 
 const databaseUrl = process.env.DATABASE_URL;
+const nodeEnv = process.env.NODE_ENV || 'development';
+const sslInsecure = process.env.DATABASE_SSL_INSECURE === 'true';
+
+if (sslInsecure && nodeEnv === 'production') {
+  throw new Error('DATABASE_SSL_INSECURE cannot be enabled in production');
+}
+
+const ca = process.env.DATABASE_CA_CERT;
+const ssl = databaseUrl
+  ? sslInsecure
+    ? { rejectUnauthorized: false }
+    : { rejectUnauthorized: true, ...(ca ? { ca } : {}) }
+  : undefined;
 
 export default new DataSource({
   type: 'postgres',
@@ -21,5 +34,5 @@ export default new DataSource({
       }),
   entities: ['src/**/*.entity.ts'],
   migrations: ['src/database/migrations/*.ts'],
-  ssl: databaseUrl ? { rejectUnauthorized: false } : undefined,
+  ...(ssl ? { ssl } : {}),
 });

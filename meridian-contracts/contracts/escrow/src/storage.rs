@@ -24,10 +24,11 @@ pub enum DataKey {
 pub enum StorageVersion {
     V1 = 1,
     V2 = 2,
+    V3 = 3,
 }
 
 impl StorageVersion {
     pub const fn current() -> Self {
-        StorageVersion::V2
+        StorageVersion::V3
     }
 }

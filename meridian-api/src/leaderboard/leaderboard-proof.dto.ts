@@ -40,11 +40,22 @@ export class LeaderboardRankingQueryDto {
   @Min(1)
   @Max(100)
   limit?: number = 50;
+
+  @ApiPropertyOptional({
+    description: 'Pagination offset',
+    example: 0,
+    minimum: 0,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  offset?: number = 0;
 }
 
 export interface LeaderboardRankingEntry {
   rank: number;
   address: string;
+  epoch: number;
   totalXp: number;
   claimsSettled: number;
   valuationsProvided: number;
@@ -63,7 +74,12 @@ export interface LeaderboardProofResponse {
   address: string;
   epoch: number;
   root: string;
+  hashVersion: number;
   totalXp: number;
+  leaf: string | null;
+  proof: string[];
+  leafIndex: number | null;
+  leafVerified: boolean;
   entries: Array<{
     txHash: string;
     contract: string;

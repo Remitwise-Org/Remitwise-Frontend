@@ -10,7 +10,6 @@ export type RecurringRemittance = {
   /** Decimal string representation for API consumers, e.g. "12.3456789" */
   amount: string;
   currency: string;
-  frequency: "weekly" | "biweekly" | "monthly";
   frequency: RecurringFrequency;
   nextRunAt: Date;
   lastRunAt?: Date;

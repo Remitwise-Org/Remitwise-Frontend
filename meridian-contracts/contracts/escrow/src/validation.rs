@@ -1,5 +1,9 @@
+#![allow(clippy::result_large_err)]
+
 use soroban_sdk::{Address, Env};
 use stellar_insured_lib::{validate_address, validate_amount, validate_timestamp, ValidationError};
+
+use crate::types::EscrowStatus;
 
 /// Checks if the contract is paused and returns an error if so.
 ///
@@ -51,4 +55,51 @@ pub fn require_valid_multisig(
         return Err(ValidationError::InvalidMultisigConfig);
     }
     Ok(())
+}
+
+/// State-transition table for escrow statuses.
+///
+/// Returns `Ok(())` if the transition from `from` to `to` is permitted,
+/// otherwise an error describing why the transition is illegal.
+///
+/// Allowed transitions:
+///   - Created  -> Funded, Active, Cancelled
+///   - Funded   -> Active, Refunded, Cancelled, Disputed
+///   - Active   -> Released, Refunded, Disputed
+///   - Disputed -> Released, Refunded, Cancelled (only after admin resolution)
+///   - Released, Refunded, Cancelled are terminal (no outgoing transitions)
+pub fn require_valid_transition(from: EscrowStatus, to: EscrowStatus) -> Result<(), ValidationError> {
+    let allowed = match from {
+        EscrowStatus::Created => {
+            matches!(to, EscrowStatus::Funded | EscrowStatus::Active | EscrowStatus::Cancelled)
+        }
+        EscrowStatus::Funded => {
+            matches!(
+                to,
+                EscrowStatus::Active
+                    | EscrowStatus::Refunded
+                    | EscrowStatus::Cancelled
+                    | EscrowStatus::Disputed
+            )
+        }
+        EscrowStatus::Active => {
+            matches!(
+                to,
+                EscrowStatus::Released | EscrowStatus::Refunded | EscrowStatus::Disputed
+            )
+        }
+        EscrowStatus::Disputed => {
+            matches!(
+                to,
+                EscrowStatus::Released | EscrowStatus::Refunded | EscrowStatus::Cancelled
+            )
+        }
+        EscrowStatus::Released | EscrowStatus::Refunded | EscrowStatus::Cancelled => false,
+    };
+
+    if allowed {
+        Ok(())
+    } else {
+        Err(ValidationError::InvalidState)
+    }
 }

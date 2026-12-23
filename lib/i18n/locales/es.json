@@ -2,7 +2,7 @@
   "errors": {
     "missing_signature": "Falta la firma",
     "invalid_signature": "Firma invalida",
-    "unauthorized_missing_header": "No autorizado: falta o es invalido el encabezado x-user",
+    "unauthorized_missing_header": "No autorizado: sesión faltante o inválida",
     "unauthorized": "Sesión expirada. Por favor, inicie sesión de nuevo.",
     "invalid_name": "Nombre invalido",
     "invalid_coverage_type": "Tipo de cobertura invalido",

@@ -15,7 +15,8 @@ export class ApiError extends Error {
 }
 
 /**
- * Validates Bearer token against AUTH_SECRET
+ * Validates Bearer token against AUTH_SECRET.
+ * Only for service-to-service endpoints that do not need a caller address.
  */
 export function validateAuth(request: NextRequest): boolean {
   const authHeader = request.headers.get("authorization") ?? "";
@@ -39,47 +40,20 @@ export function unauthorizedResponse() {
 
 /**
  * Higher-order function that wraps a route handler with auth validation.
- * Supports:
- *  - Bearer token auth
- *  - Header-based session (x-user / x-stellar-public-key)
- *  - Cookie-based session
+ * Caller identity comes only from the sealed iron-session cookie.
+ * Client-supplied identity headers are ignored.
  */
 export function withAuth(
   handler: (request: NextRequest, address: string) => Promise<Response> | Response,
 ) {
   return async (request: NextRequest): Promise<Response> => {
     try {
-      // 1️⃣ Bearer token auth
-      const authHeader = request.headers.get("authorization") ?? "";
-      const token = authHeader.startsWith("Bearer ")
-        ? authHeader.slice(7).trim()
-        : null;
-
-      if (token && token === process.env.AUTH_SECRET) {
-        return await handler(request, token);
+      const session = await getSession();
+      if (!session?.address) {
+        return unauthorizedResponse();
       }
 
-      // 2️⃣ Header-based session
-      const headerAddress =
-        request.headers.get("x-user") ??
-        request.headers.get("x-stellar-public-key");
-
-      if (headerAddress) {
-        return await handler(request, headerAddress);
-      }
-
-      // 3️⃣ Cookie-based session
-      try {
-        const session = await getSession();
-        if (session?.address) {
-          return await handler(request, session.address);
-        }
-      } catch (sessionError) {
-        console.debug("Session retrieval failed:", sessionError);
-      }
-
-      // ❌ Unauthorized
-      return unauthorizedResponse();
+      return await handler(request, session.address);
     } catch (error) {
       if (error instanceof ApiError) {
         return new Response(JSON.stringify({ error: error.message }), {

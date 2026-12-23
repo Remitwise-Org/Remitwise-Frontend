@@ -95,8 +95,8 @@ mod migration_tests {
 
     #[test]
     fn test_migration_requires_admin() {
-        let (env, _admin, contract_id) = setup();
-        let _non_admin = Address::generate(&env);
+        let (env, admin, contract_id) = setup();
+        let non_admin = Address::generate(&env);
 
         // Simulate V1 deployment
         env.as_contract(&contract_id, || {
@@ -105,11 +105,26 @@ mod migration_tests {
                 .set(&DataKey::Version, &StorageVersion::V1);
         });
 
-        // Try to migrate as non-admin - should fail
-        // Note: Since mock_all_auths() mocks all auths, this test won't properly
-        // test the admin requirement. In a real test, we'd need to mock specific auths.
-        // For now, we'll skip this test or implement it differently.
-        // TODO: Implement proper admin auth testing with specific auth mocking
+        // Try to migrate as non-admin. mock_all_auths() makes require_auth pass,
+        // but require_role consults the stored role mapping: non_admin was never
+        // granted the Admin role, so the role check rejects the call.
+        let result = env.as_contract(&contract_id, || {
+            AdvancedEscrow::migrate(env.clone(), non_admin.clone(), StorageVersion::V2)
+        });
+        assert!(result.is_err());
+
+        // Admin migration succeeds.
+        env.as_contract(&contract_id, || {
+            AdvancedEscrow::migrate(env.clone(), admin.clone(), StorageVersion::V2).unwrap();
+        });
+
+        // Verify version is now V2.
+        env.as_contract(&contract_id, || {
+            assert_eq!(
+                AdvancedEscrow::version(env.clone()),
+                StorageVersion::V2
+            );
+        });
     }
 
     #[test]

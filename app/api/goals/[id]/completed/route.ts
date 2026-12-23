@@ -1,5 +1,6 @@
 import { getGoal, isGoalCompleted, ContractReadError } from "@/lib/contracts/savings-goals";
 import { NextResponse, NextRequest } from "next/server";
+import { requireAuth } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -26,9 +27,9 @@ export async function GET(
       );
     }
 
-    const publicKey = req.headers.get("x-public-key");
-
-    if (!publicKey) {
+    try {
+      await requireAuth();
+    } catch {
       return NextResponse.json(
         { error: "Unauthorized" },
         { status: 401 }

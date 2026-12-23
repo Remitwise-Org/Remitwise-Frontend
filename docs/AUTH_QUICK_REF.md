@@ -5,8 +5,8 @@
 ```typescript
 import { withAuth } from '@/lib/auth';
 
-async function handler(request: NextRequest, session: string) {
-  // Your logic - session guaranteed to exist
+async function handler(request: NextRequest, address: string) {
+  // Your logic - address comes from the sealed session cookie
   return NextResponse.json({ data: 'success' });
 }
 
@@ -35,6 +35,11 @@ export const POST = withAuth(handler);
   "error": "Unauthorized"
 }
 ```
+
+## Identity Rules
+- Caller identity comes only from the sealed `remitwise_session` cookie.
+- Identity headers (`x-user`, `x-stellar-public-key`, `x-public-key`) are ignored and stripped on `/api/*`.
+- For route handlers that need the address directly, use `requireAuth()` from `lib/session.ts`.
 
 ## Session Flow
 1. POST `/api/auth/nonce` → get nonce
