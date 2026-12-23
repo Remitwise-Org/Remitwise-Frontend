@@ -3,10 +3,33 @@ import {
     buildCreateBillTx,
     buildPayBillTx,
     buildCancelBillTx,
+    getAllBills,
+    getBill,
     getTotalUnpaid,
     getUnpaidBills,
+    nextDueDateFromNow,
+    validateDueDateNotPast,
 } from './bill-payments'
 import * as StellarSdk from '@stellar/stellar-sdk'
+import { clearCache } from '@/lib/cache/contract-cache'
+
+const sorobanMocks = vi.hoisted(() => ({
+    getServer: vi.fn(),
+    getNetworkPassphrase: vi.fn(),
+    simulateTransaction: vi.fn(),
+}))
+
+vi.mock('@/lib/soroban/client', () => ({
+    getServer: sorobanMocks.getServer,
+    getNetworkPassphrase: sorobanMocks.getNetworkPassphrase,
+}))
+
+const originalContractEnv = {
+    network: process.env.SOROBAN_NETWORK,
+    contractId: process.env.BILL_PAYMENTS_CONTRACT_ID,
+    testnetContractId: process.env.BILL_PAYMENTS_CONTRACT_ID_TESTNET,
+    contractIdsJson: process.env.CONTRACT_IDS_JSON,
+}
 
 vi.spyOn(StellarSdk.Horizon.Server.prototype, 'loadAccount').mockImplementation(async (accountId: string) => {
     if (accountId.startsWith('G')) {
@@ -20,14 +43,33 @@ describe('bill-payments helper', () => {
 
     beforeEach(() => {
         vi.clearAllMocks()
+        clearCache()
         vi.useFakeTimers()
         // Fixed "now": 2026-07-27T12:00:00.000Z
         vi.setSystemTime(new Date('2026-07-27T12:00:00.000Z'))
         validPublicKey = StellarSdk.Keypair.random().publicKey()
+        process.env.SOROBAN_NETWORK = 'testnet'
+        delete process.env.BILL_PAYMENTS_CONTRACT_ID
+        process.env.BILL_PAYMENTS_CONTRACT_ID_TESTNET =
+            StellarSdk.StrKey.encodeContract(Buffer.alloc(32))
+        delete process.env.CONTRACT_IDS_JSON
+        sorobanMocks.getNetworkPassphrase.mockReturnValue(StellarSdk.Networks.TESTNET)
+        sorobanMocks.getServer.mockReturnValue({
+            simulateTransaction: sorobanMocks.simulateTransaction,
+        })
     })
 
     afterEach(() => {
         vi.useRealTimers()
+        clearCache()
+        if (originalContractEnv.network === undefined) delete process.env.SOROBAN_NETWORK
+        else process.env.SOROBAN_NETWORK = originalContractEnv.network
+        if (originalContractEnv.contractId === undefined) delete process.env.BILL_PAYMENTS_CONTRACT_ID
+        else process.env.BILL_PAYMENTS_CONTRACT_ID = originalContractEnv.contractId
+        if (originalContractEnv.testnetContractId === undefined) delete process.env.BILL_PAYMENTS_CONTRACT_ID_TESTNET
+        else process.env.BILL_PAYMENTS_CONTRACT_ID_TESTNET = originalContractEnv.testnetContractId
+        if (originalContractEnv.contractIdsJson === undefined) delete process.env.CONTRACT_IDS_JSON
+        else process.env.CONTRACT_IDS_JSON = originalContractEnv.contractIdsJson
     })
 
     describe('buildCreateBillTx', () => {
@@ -248,28 +290,109 @@ describe('bill-payments helper', () => {
     })
 
     describe('getTotalUnpaid', () => {
+        const unpaidBill = (owner: string) => ({
+            id: 'contract-bill-1',
+            owner,
+            name: 'Water',
+            amount: 50_000_000n,
+            due_date: 1785153600n,
+            recurring: false,
+            status: 'unpaid',
+        })
+
         it('sums the amounts of unpaid bills fetched internally when no list is passed', async () => {
-            const [bills, total] = await Promise.all([
-                getUnpaidBills(validPublicKey),
-                getTotalUnpaid(validPublicKey),
-            ])
-            const expected = bills.reduce((sum, bill) => sum + bill.amount, 0)
-            expect(total).toBe(expected)
+            const bills = [unpaidBill(validPublicKey)]
+            sorobanMocks.simulateTransaction.mockResolvedValue({
+                result: { retval: StellarSdk.nativeToScVal(bills) },
+            })
+
+            const total = await getTotalUnpaid(validPublicKey)
+
+            expect(total).toBe(50)
+            expect(sorobanMocks.simulateTransaction).toHaveBeenCalledTimes(1)
         })
 
         it('reuses an already-fetched bills list instead of re-fetching', async () => {
+            const nativeBills = [unpaidBill(validPublicKey)]
+            sorobanMocks.simulateTransaction.mockResolvedValue({
+                result: { retval: StellarSdk.nativeToScVal(nativeBills) },
+            })
             const bills = await getUnpaidBills(validPublicKey)
-            const expected = bills.reduce((sum, bill) => sum + bill.amount, 0)
+            const fetchCount = sorobanMocks.simulateTransaction.mock.calls.length
 
-            // Passing the pre-fetched list must produce the same total as
-            // fetching internally, without calling getUnpaidBills again.
             const total = await getTotalUnpaid(validPublicKey, bills)
-            expect(total).toBe(expected)
+
+            expect(total).toBe(50)
+            expect(sorobanMocks.simulateTransaction).toHaveBeenCalledTimes(fetchCount)
         })
 
         it('returns 0 for an explicitly empty bills list, without fetching', async () => {
             const total = await getTotalUnpaid(validPublicKey, [])
             expect(total).toBe(0)
+        })
+    })
+
+    describe('bill contract reads', () => {
+        const bill = (owner: string) => ({
+            id: 'contract-bill-1',
+            owner,
+            name: 'Water',
+            amount: 123_456_789n,
+            due_date: 1785153600n,
+            recurring: true,
+            status: 'unpaid',
+        })
+
+        it('decodes amounts, ledger timestamps, and bill fields from a simulation', async () => {
+            sorobanMocks.simulateTransaction.mockResolvedValue({
+                result: { retval: StellarSdk.nativeToScVal([bill(validPublicKey)]) },
+            })
+
+            const bills = await getAllBills(validPublicKey)
+
+            expect(bills).toEqual([{
+                id: 'contract-bill-1',
+                owner: validPublicKey,
+                name: 'Water',
+                amount: 12.3456789,
+                dueDate: new Date(1785153600 * 1000).toISOString(),
+                recurring: true,
+                status: 'unpaid',
+            }])
+            expect(sorobanMocks.simulateTransaction).toHaveBeenCalledOnce()
+        })
+
+        it('reads a single bill by ID and owner', async () => {
+            sorobanMocks.simulateTransaction.mockResolvedValue({
+                result: { retval: StellarSdk.nativeToScVal(bill(validPublicKey)) },
+            })
+
+            await expect(getBill('contract-bill-1', validPublicKey)).resolves.toMatchObject({
+                id: 'contract-bill-1',
+                owner: validPublicKey,
+                amount: 12.3456789,
+            })
+        })
+
+        it('returns an empty list when no bill contract ID is configured', async () => {
+            delete process.env.BILL_PAYMENTS_CONTRACT_ID_TESTNET
+
+            await expect(getAllBills(validPublicKey)).resolves.toEqual([])
+            expect(sorobanMocks.simulateTransaction).not.toHaveBeenCalled()
+        })
+
+        it('propagates simulation failures', async () => {
+            sorobanMocks.simulateTransaction.mockRejectedValue(new Error('RPC unavailable'))
+
+            await expect(getAllBills(validPublicKey)).rejects.toThrow('RPC unavailable')
+        })
+
+        it('throws not-found when the contract returns no bill', async () => {
+            sorobanMocks.simulateTransaction.mockResolvedValue({
+                result: { retval: StellarSdk.xdr.ScVal.scvVoid() },
+            })
+
+            await expect(getBill('unknown', validPublicKey)).rejects.toThrow('not-found')
         })
     })
 })

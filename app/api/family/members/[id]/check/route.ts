@@ -1,23 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkSpendingLimit } from "@/lib/contracts/family-wallet";
 import { resolveContractId } from "@/lib/contracts/network-resolution";
-
-function unauthorized(): NextResponse {
-  return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-}
-
-function requireAuth(request: NextRequest): string | NextResponse {
-  const authHeader = request.headers.get("authorization") ?? "";
-  if (authHeader.startsWith("Bearer ")) {
-    const token = authHeader.slice(7).trim();
-    if (token) return token;
-  }
-  const headerAddress =
-    request.headers.get("x-user") ??
-    request.headers.get("x-stellar-public-key");
-  if (headerAddress) return headerAddress;
-  return unauthorized();
-}
+import { requireAuth as requireSession } from "@/lib/session";
 
 /**
  * GET /api/family/members/[id]/check?amount=...
@@ -28,8 +12,11 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const auth = requireAuth(request);
-  if (auth instanceof NextResponse) return auth;
+  try {
+    await requireSession();
+  } catch {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
   try {
     resolveContractId("FAMILY_WALLET");

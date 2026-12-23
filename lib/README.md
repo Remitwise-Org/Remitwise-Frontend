@@ -22,13 +22,15 @@ lib/
 
 - [Prisma data model and durability boundary](../docs/data-model.md)
 
-### Authentication (`auth/`)
+### Authentication (`session.ts`)
 
-**session.ts** - Session management utilities
+Session identity comes only from the sealed `iron-session` cookie (`remitwise_session`).
 
-- `getSessionFromRequest()` - Extract session from Next.js request
-- `validateSession()` - Validate session structure
-- `getPublicKeyFromSession()` - Extract public key from session
+- `requireAuth()` - Return `{ address }` or throw a 401 `Response`
+- `getSession()` - Return the sealed session data or `null`
+- `createSession(address)` - Seal session data for the cookie
+
+Client-supplied identity headers are never trusted.
 
 ### Contracts (`contracts/`)
 
@@ -141,19 +143,16 @@ try {
 ### Session Management
 
 ```typescript
-import {
-  getSessionFromRequest,
-  getPublicKeyFromSession,
-} from "@/lib/auth/session";
+import { requireAuth } from "@/lib/session";
 
-export async function POST(request: NextRequest) {
-  const session = getSessionFromRequest(request);
-  if (!session) {
-    return createAuthenticationError();
+export async function POST() {
+  try {
+    const { address } = await requireAuth();
+    // ... use address
+  } catch (error) {
+    if (error instanceof Response) return error;
+    throw error;
   }
-
-  const publicKey = getPublicKeyFromSession(session);
-  // ... use publicKey
 }
 ```
 

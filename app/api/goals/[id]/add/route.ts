@@ -2,7 +2,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { buildAddToGoalTx } from '@/lib/contracts/savings-goals';
-import { getSessionFromRequest, getPublicKeyFromSession } from '@/lib/auth/session';
+import { requireAuth } from '@/lib/session';
 import {
   createValidationError,
   createAuthenticationError,
@@ -22,17 +22,13 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    // Authenticate user
-    const session = getSessionFromRequest(request);
-    if (!session) {
-      return createAuthenticationError('Authentication required', 'Please provide a valid session');
-    }
-    
+    // Authenticate user from the sealed session cookie only
     let publicKey: string;
     try {
-      publicKey = getPublicKeyFromSession(session);
-    } catch (error) {
-      return createAuthenticationError('Invalid session', 'Session does not contain a valid public key');
+      const { address } = await requireAuth();
+      publicKey = address;
+    } catch {
+      return createAuthenticationError('Authentication required', 'Please provide a valid session');
     }
     
     // Validate goal ID from URL params

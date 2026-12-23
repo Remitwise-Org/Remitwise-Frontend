@@ -24,6 +24,10 @@ XDR.
 The background runner checks for schedules with `nextRunAt <= now`. Each
 successful run records a `RecurringRun` with status `pending`, the schedule's
 recipient, amount and currency at the time it became due, and its `dueAt`.
+Amounts are stored as integer stroops (`amountStroops`, 1 unit = 10,000,000
+stroops). The runs endpoint returns `unsignedRemittance.amount` as a decimal
+number (ready for `POST /api/remittance/build`) together with the exact
+`amountStroops` as a string.
 The unique `(scheduleId, dueAt)` constraint prevents duplicate ledger entries.
 Creating the run and advancing the schedule happen in one database transaction;
 concurrent runner invocations cannot advance a schedule without recording its

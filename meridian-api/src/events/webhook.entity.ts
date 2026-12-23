@@ -6,14 +6,26 @@ import {
   CreateDateColumn,
   UpdateDateColumn,
   Index,
+  ManyToOne,
+  JoinColumn,
+  VersionColumn,
 } from 'typeorm';
+import { User } from '../users/user.entity';
 
 @Entity('webhooks')
 @Index(['address', 'contract'])
-@Index(['isActive'])
+@Index(['active'])
+@Index('IDX_webhooks_ownerId', ['ownerId'])
 export class Webhook {
   @PrimaryGeneratedColumn('uuid')
   id: string;
+
+  @Column({ type: 'integer', nullable: true })
+  ownerId: number | null;
+
+  @ManyToOne(() => User, { nullable: true, onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'ownerId' })
+  owner: User | null;
 
   @Column({ type: 'varchar', length: 255 })
   url: string;
@@ -31,8 +43,13 @@ export class Webhook {
   // here; new rows set it to null and store the encrypted envelope in
   // `encryptedData` instead. `dataEncryptionKeyId` references the DEK that
   // encrypted it.
+  @Exclude()
   @Column({ type: 'varchar', length: 128, nullable: true })
   secret: string | null;
+
+  @Exclude()
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  secretHash: string | null;
 
   @Exclude()
   @Column({ type: 'uuid', nullable: true })
@@ -42,8 +59,8 @@ export class Webhook {
   @Column({ type: 'text', nullable: true })
   encryptedData: string | null;
 
-  @Column({ type: 'boolean', default: true })
-  isActive: boolean;
+  @Column({ name: 'isActive', type: 'boolean', default: true })
+  active: boolean;
 
   @Column({ type: 'int', default: 0 })
   failureCount: number;

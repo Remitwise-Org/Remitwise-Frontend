@@ -72,9 +72,10 @@ describe('processDueRecurringRemittances', () => {
       dueAt: now,
       status: 'pending',
       recipientAddress,
-      amount: 125,
+      amountStroops: 1_250_000_000n,
       currency: 'USDC',
     });
+    expect(runs[0]).not.toHaveProperty('amount');
     expect(updated?.lastRunAt).toEqual(now);
     expect(updated?.nextRunAt.toISOString()).toBe('2026-02-28T10:00:00.000Z');
   });
@@ -160,6 +161,49 @@ describe('processDueRecurringRemittances', () => {
     ).toHaveLength(1);
     expect(errorSpy).toHaveBeenCalledOnce();
     errorSpy.mockRestore();
+  });
+});
+
+describe('recurring run amounts in stroops', () => {
+  it('stores fractional amounts as exact integer stroops on the run', async () => {
+    const now = new Date('2026-01-15T10:00:00.000Z');
+    const store = new InMemoryRecurringRemittanceStore();
+    const schedule = await store.create({
+      userAddress,
+      recipientAddress,
+      amount: 12.3456789,
+      currency: 'XLM',
+      frequency: 'weekly',
+    });
+    schedule.nextRunAt = now;
+
+    await processDueRecurringRemittances({ now, store });
+    const [run] = await store.listPendingRuns(userAddress, schedule.id);
+
+    expect(schedule.amountStroops).toBe(123_456_789n);
+    expect(run.amountStroops).toBe(123_456_789n);
+    expect(typeof run.amountStroops).toBe('bigint');
+  });
+
+  it('uses the updated amount for runs created after an update', async () => {
+    const now = new Date('2026-01-15T10:00:00.000Z');
+    const store = new InMemoryRecurringRemittanceStore();
+    const schedule = await store.create({
+      userAddress,
+      recipientAddress,
+      amount: 10,
+      currency: 'USDC',
+      frequency: 'weekly',
+    });
+    schedule.nextRunAt = now;
+    const updated = await store.update(schedule.id, { amount: 0.5 });
+    expect(updated?.amountStroops).toBe(5_000_000n);
+    expect(updated?.amount).toBe('0.5000000');
+
+    await processDueRecurringRemittances({ now, store });
+    const [run] = await store.listPendingRuns(userAddress, schedule.id);
+
+    expect(run.amountStroops).toBe(5_000_000n);
   });
 });
 

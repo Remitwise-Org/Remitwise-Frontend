@@ -13,6 +13,12 @@ vi.mock('next/headers', () => ({
   cookies: vi.fn(),
 }));
 
+// Avoid real DB calls during session revocation checks.
+vi.mock('@/lib/prisma', () => ({
+  prisma: {},
+  default: {},
+}));
+
 // Mock contract calls
 vi.mock('@/lib/contracts/remittance-split', () => ({
   calculateSplit: vi.fn(),
@@ -30,7 +36,7 @@ describe('Split Routes API Integration Tests', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     process.env.SESSION_PASSWORD = 'test-password-at-least-32-characters-long';
-    sessionToken = await createSession(validPublicKey);
+    sessionToken = (await createSession(validPublicKey)).sealed;
 
     vi.mocked(calculateSplit).mockResolvedValue({
       savings: '30',
@@ -66,12 +72,10 @@ describe('Split Routes API Integration Tests', () => {
 
   describe('POST /api/split', () => {
     it('returns an unsigned transaction XDR for valid percentages', async () => {
+      mockCookieStore(sessionToken);
       const req = new NextRequest('http://localhost/api/split', {
         method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-stellar-public-key': validPublicKey,
-        },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ spending: 40, savings: 35, bills: 15, insurance: 10 }),
       });
 
@@ -87,9 +91,10 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns 422 when percentages do not sum to 100', async () => {
+      mockCookieStore(sessionToken);
       const req = new NextRequest('http://localhost/api/split', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-stellar-public-key': validPublicKey },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ spending: 40, savings: 35, bills: 15, insurance: 11 }),
       });
 
@@ -101,9 +106,10 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns 400 for malformed JSON', async () => {
+      mockCookieStore(sessionToken);
       const req = new NextRequest('http://localhost/api/split', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-stellar-public-key': validPublicKey },
+        headers: { 'content-type': 'application/json' },
         body: '{"spending":',
       });
 
@@ -114,6 +120,7 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns 401 for unauthenticated requests', async () => {
+      mockCookieStore(undefined);
       const req = new NextRequest('http://localhost/api/split', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -134,7 +141,7 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns 400 for invalid session address', async () => {
-      const badSessionToken = await createSession(invalidChecksumPublicKey);
+      const badSessionToken = (await createSession(invalidChecksumPublicKey)).sealed;
       mockCookieStore(badSessionToken);
       const req = new NextRequest('http://localhost/api/split/calculate?amount=100');
       const res = await CALCULATE_GET(req);
@@ -197,6 +204,7 @@ describe('Split Routes API Integration Tests', () => {
 
   describe('POST /api/split/initialize', () => {
     it('returns 401 for unauthenticated request', async () => {
+      mockCookieStore(undefined);
       const req = new NextRequest('http://localhost/api/split/initialize', {
         method: 'POST',
         body: JSON.stringify({ spending: 50, savings: 30, bills: 15, insurance: 5 }),
@@ -206,11 +214,11 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns 400 for invalid session address', async () => {
+      const badSessionToken = (await createSession(invalidChecksumPublicKey)).sealed;
+      mockCookieStore(badSessionToken);
       const req = new NextRequest('http://localhost/api/split/initialize', {
         method: 'POST',
-        headers: {
-          'x-stellar-public-key': invalidChecksumPublicKey,
-        },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ spending: 50, savings: 30, bills: 15, insurance: 5 }),
       });
       const res = await INITIALIZE_POST(req);
@@ -218,11 +226,10 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns transaction XDR for valid percentages', async () => {
+      mockCookieStore(sessionToken);
       const req = new NextRequest('http://localhost/api/split/initialize', {
         method: 'POST',
-        headers: {
-          'x-stellar-public-key': validPublicKey,
-        },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ spending: 50, savings: 30, bills: 15, insurance: 5 }),
       });
       const res = await INITIALIZE_POST(req);
@@ -233,11 +240,10 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns 400 when percentages do not sum to 100', async () => {
+      mockCookieStore(sessionToken);
       const req = new NextRequest('http://localhost/api/split/initialize', {
         method: 'POST',
-        headers: {
-          'x-stellar-public-key': validPublicKey,
-        },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ spending: 50, savings: 30, bills: 15, insurance: 10 }),
       });
       const res = await INITIALIZE_POST(req);
@@ -248,11 +254,10 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns 400 for negative percentages', async () => {
+      mockCookieStore(sessionToken);
       const req = new NextRequest('http://localhost/api/split/initialize', {
         method: 'POST',
-        headers: {
-          'x-stellar-public-key': validPublicKey,
-        },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ spending: -50, savings: 130, bills: 15, insurance: 5 }),
       });
       const res = await INITIALIZE_POST(req);
@@ -260,11 +265,10 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns 400 for missing fields', async () => {
+      mockCookieStore(sessionToken);
       const req = new NextRequest('http://localhost/api/split/initialize', {
         method: 'POST',
-        headers: {
-          'x-stellar-public-key': validPublicKey,
-        },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ spending: 50, savings: 30, bills: 20 }),
       });
       const res = await INITIALIZE_POST(req);
@@ -272,11 +276,10 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns 400 for extra fields', async () => {
+      mockCookieStore(sessionToken);
       const req = new NextRequest('http://localhost/api/split/initialize', {
         method: 'POST',
-        headers: {
-          'x-stellar-public-key': validPublicKey,
-        },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ spending: 50, savings: 30, bills: 15, insurance: 5, extra: 'field' }),
       });
       const res = await INITIALIZE_POST(req);
@@ -284,11 +287,10 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns 400 for empty body', async () => {
+      mockCookieStore(sessionToken);
       const req = new NextRequest('http://localhost/api/split/initialize', {
         method: 'POST',
-        headers: {
-          'x-stellar-public-key': validPublicKey,
-        },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({}),
       });
       const res = await INITIALIZE_POST(req);
@@ -298,6 +300,7 @@ describe('Split Routes API Integration Tests', () => {
 
   describe('POST /api/split/update', () => {
     it('returns 401 for unauthenticated request', async () => {
+      mockCookieStore(undefined);
       const req = new NextRequest('http://localhost/api/split/update', {
         method: 'POST',
         body: JSON.stringify({ spending: 50, savings: 30, bills: 15, insurance: 5 }),
@@ -307,6 +310,42 @@ describe('Split Routes API Integration Tests', () => {
     });
 
     it('returns transaction XDR for valid percentages', async () => {
+      mockCookieStore(sessionToken);
+      const req = new NextRequest('http://localhost/api/split/update', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ spending: 40, savings: 40, bills: 15, insurance: 5 }),
+      });
+      const res = await UPDATE_POST(req);
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body).toEqual({ xdr: 'mock-update-xdr' });
+    });
+
+    it('returns 422 when percentages do not sum to 100', async () => {
+      mockCookieStore(sessionToken);
+      const req = new NextRequest('http://localhost/api/split/update', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ spending: 40, savings: 40, bills: 15, insurance: 10 }),
+      });
+      const res = await UPDATE_POST(req);
+      expect(res.status).toBe(422);
+    });
+
+    it('returns 400 for extra fields', async () => {
+      mockCookieStore(sessionToken);
+      const req = new NextRequest('http://localhost/api/split/update', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ spending: 40, savings: 40, bills: 15, insurance: 5, extra: 'field' }),
+      });
+      const res = await UPDATE_POST(req);
+      expect(res.status).toBe(400);
+    });
+
+    it('rejects spoofed x-stellar-public-key headers with 401', async () => {
+      mockCookieStore(undefined);
       const req = new NextRequest('http://localhost/api/split/update', {
         method: 'POST',
         headers: {
@@ -316,33 +355,7 @@ describe('Split Routes API Integration Tests', () => {
         body: JSON.stringify({ spending: 40, savings: 40, bills: 15, insurance: 5 }),
       });
       const res = await UPDATE_POST(req);
-      expect(res.status).toBe(200);
-      const body = await res.json();
-      expect(body).toEqual({ xdr: 'mock-update-xdr' });
-    });
-
-    it('returns 400 when percentages do not sum to 100', async () => {
-      const req = new NextRequest('http://localhost/api/split/update', {
-        method: 'POST',
-        headers: {
-          'x-stellar-public-key': validPublicKey,
-        },
-        body: JSON.stringify({ spending: 40, savings: 40, bills: 15, insurance: 10 }),
-      });
-      const res = await UPDATE_POST(req);
-      expect(res.status).toBe(400);
-    });
-
-    it('returns 400 for extra fields', async () => {
-      const req = new NextRequest('http://localhost/api/split/update', {
-        method: 'POST',
-        headers: {
-          'x-stellar-public-key': validPublicKey,
-        },
-        body: JSON.stringify({ spending: 40, savings: 40, bills: 15, insurance: 5, extra: 'field' }),
-      });
-      const res = await UPDATE_POST(req);
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(401);
     });
   });
 });
