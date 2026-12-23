@@ -24,7 +24,6 @@ describe('EventsService', () => {
     findOne: jest.Mock;
     delete: jest.Mock;
   };
-  let mockWebhookRepo: Partial<Repository<Webhook>>;
   let mockDeliveryRepo: { create: jest.Mock; save: jest.Mock; find: jest.Mock };
   let mockCursorRepo: { findOne: jest.Mock; update: jest.Mock; createQueryBuilder: jest.Mock };
   let mockLeaseQueryBuilder: {
@@ -92,7 +91,6 @@ describe('EventsService', () => {
       create: jest.fn().mockReturnValue({}),
       save: jest.fn().mockImplementation((e) => Promise.resolve(e)),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
-      findOne: jest.fn().mockResolvedValue(null),
       delete: jest.fn().mockResolvedValue({ affected: 1 }),
     };
 

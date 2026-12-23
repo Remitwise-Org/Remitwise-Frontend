@@ -82,7 +82,6 @@ export class InMemoryRecurringRemittanceStore implements IRecurringRemittanceSto
     const id = crypto.randomUUID();
     const createdAt = new Date();
     const amountStroops = amountToStroops(data.amount);
-    const amountStroops = toStroops(String(data.amount));
     const nextRunAt = computeNextRunAt(data.frequency, createdAt);
 
     const schedule: RecurringRemittance = {
