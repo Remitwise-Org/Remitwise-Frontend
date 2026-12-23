@@ -282,6 +282,75 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /v1/transactions/submit:
+    post:
+      summary: Submit Signed Stellar Transaction
+      description: Validates and submits a signed Stellar transaction XDR to Horizon for the authenticated wallet.
+      tags:
+        - Remittance
+      security:
+        - cookieAuth: []
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: false
+          schema:
+            type: string
+          description: Optional idempotency key to prevent duplicate submissions on retry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - signedXdr
+              properties:
+                signedXdr:
+                  type: string
+                  description: Base64-encoded signed Stellar transaction envelope XDR.
+                networkPassphrase:
+                  type: string
+                  description: Optional Stellar network passphrase; if provided it must match the server network.
+      responses:
+        '200':
+          description: Transaction submitted to Stellar Horizon
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - hash
+                  - ledger
+                properties:
+                  hash:
+                    type: string
+                  ledger:
+                    type: integer
+        '400':
+          description: Invalid XDR, wrong network passphrase, unsupported envelope, source mismatch, or Stellar validation failure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '409':
+          description: Stellar sequence or timing conflict (e.g. tx_bad_seq) or idempotency key in progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '502':
+          description: Stellar Horizon submission error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
   /v1/remittance/status/{txHash}:
     get:
       summary: Get Remittance Status
