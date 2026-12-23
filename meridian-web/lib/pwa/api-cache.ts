@@ -79,7 +79,17 @@ export async function writeApiCache<T>(url: string, data: T): Promise<void> {
   }
 }
 
-/** Drop a stale payload (e.g. when it has outlived its TTL). */
+/** Drop all cached API responses (e.g. on sign-out). */
+export async function clearApiCache(): Promise<void> {
+  if (cacheStorageAvailable()) {
+    try { await caches.delete(API_CACHE_NAME) } catch {}
+  }
+  // also notify worker
+  try {
+    const { postToServiceWorker } = await import('./service-worker')
+    await postToServiceWorker({ type: 'CLEAR_PRIVATE_CACHES' })
+  } catch {}
+}
 export async function deleteApiCache(url: string): Promise<void> {
   if (!cacheStorageAvailable()) return
   try {
