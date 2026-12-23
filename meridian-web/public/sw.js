@@ -12,7 +12,8 @@
  * every old cache is dropped in `activate`.
  */
 
-const CACHE_VERSION = 'v1'
+const CACHE_VERSION = 'v2'
+importScripts('/sw-policy.js')
 const STATIC_CACHE = `meridian-static-${CACHE_VERSION}`
 const PAGES_CACHE = `meridian-pages-${CACHE_VERSION}`
 const API_CACHE = `meridian-api-${CACHE_VERSION}`
@@ -125,8 +126,7 @@ const isStaticAsset = (url) =>
   url.pathname.startsWith('/icons/') ||
   /\.(?:css|js|woff2?|ttf|otf|png|jpe?g|gif|svg|webp|avif|ico)$/i.test(url.pathname)
 
-const isApiRequest = (url) =>
-  url.pathname.startsWith('/api/') || url.pathname.startsWith('/__meridian/')
+const isApiRequest = (url) => url.pathname.startsWith('/api/') || url.pathname.startsWith('/__meridian/')
 
 /** Cache-first: immutable build output and images. */
 async function cacheFirst(request, cacheName) {
@@ -148,7 +148,7 @@ async function staleWhileRevalidate(request, cacheName, event) {
 
   const network = fetch(request)
     .then((response) => {
-      if (response && response.ok) cache.put(request, response.clone())
+      if (response && response.ok && shouldCacheResponse(response)) cache.put(request, response.clone())
       return response
     })
     .catch(() => undefined)
@@ -209,8 +209,16 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  if (isApiRequest(url)) {
+  if (isCacheableApi(url)) {
     event.respondWith(staleWhileRevalidate(request, API_CACHE, event))
+    return
+  }
+
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/__meridian/')) {
+    // network-only with offline JSON error
+    event.respondWith(
+      fetch(request).catch(() => new Response(JSON.stringify({ error: 'offline' }), { status: 503, headers: { 'Content-Type': 'application/json' } })),
+    )
     return
   }
 
@@ -336,7 +344,9 @@ self.addEventListener('message', (event) => {
 
     // The page failed to reach the chain and parked a session — try again in
     // the background as soon as connectivity returns.
-    case 'QUEUE_FOCUS_SYNC':
+    case 'CLEAR_PRIVATE_CACHES':
+      event.waitUntil(caches.delete(API_CACHE).then(() => caches.open(API_CACHE)))
+      break
       event.waitUntil(
         (async () => {
           try {
