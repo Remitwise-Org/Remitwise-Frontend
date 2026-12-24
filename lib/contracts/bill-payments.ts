@@ -1,11 +1,38 @@
 import {
-  TransactionBuilder,
-  Account,
+  Address,
   BASE_FEE,
-  Networks,
-  Operation,
+  Contract,
+  nativeToScVal,
+  SorobanRpc,
+  TransactionBuilder,
+  xdr,
 } from "@stellar/stellar-sdk";
 import { cachedContractCall, CACHE_TTL, CONTRACT_IDS } from "@/lib/cache/contract-cache";
+import { getServer } from "@/lib/soroban/client";
+import {
+  getSorobanNetworkPassphrase,
+  resolveContractId,
+} from "@/lib/contracts/network-resolution";
+import { fitsInI128, toStroops } from "@/lib/utils/i128";
+
+type BillTransactionErrorCode =
+  | "invalid-owner"
+  | "invalid-amount"
+  | "invalid-frequency"
+  | "invalid-billId"
+  | "invalid-caller"
+  | "contract-simulation-failed";
+
+class BillTransactionError extends Error {
+  constructor(
+    readonly code: BillTransactionErrorCode,
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+    this.name = "BillTransactionError";
+  }
+}
 
 export interface Bill {
   id: string;
@@ -29,9 +56,73 @@ export interface Bill {
 // Helpers
 // ─────────────────────────────────────────────
 
-function validatePublicKey(key: string, error: string) {
+function validatePublicKey(
+  key: string,
+  error: "invalid-owner" | "invalid-caller"
+) {
   if (!/^G[A-Z0-9]{55}$/.test(key)) {
-    throw new Error(error);
+    throw new BillTransactionError(error, error, 400);
+  }
+}
+
+function mapSimulationError(error: unknown): BillTransactionError {
+  const message = error instanceof Error ? error.message : String(error);
+  const normalized = message.toLowerCase().replace(/[\s_-]/g, "");
+  const validationErrors: [string, Exclude<BillTransactionErrorCode, "invalid-caller" | "contract-simulation-failed">][] = [
+    ["invalidowner", "invalid-owner"],
+    ["invalidamount", "invalid-amount"],
+    ["invalidfrequency", "invalid-frequency"],
+    ["invalidbillid", "invalid-billId"],
+  ];
+  const match = validationErrors.find(([token]) => normalized.includes(token));
+
+  if (match) {
+    return new BillTransactionError(match[1], match[1], 400);
+  }
+
+  return new BillTransactionError(
+    "contract-simulation-failed",
+    "Bill contract simulation failed",
+    502
+  );
+}
+
+async function buildBillInvocation(
+  source: string,
+  method: string,
+  args: xdr.ScVal[]
+): Promise<string> {
+  const server = getServer();
+  const sourceAccount = await server.getAccount(source);
+  const operation = new Contract(resolveContractId("BILL_PAYMENTS")).call(
+    method,
+    ...args
+  );
+  const transaction = new TransactionBuilder(sourceAccount, {
+    fee: BASE_FEE,
+    networkPassphrase: getSorobanNetworkPassphrase(),
+  })
+    .addOperation(operation)
+    .setTimeout(300)
+    .build();
+
+  let simulation: Awaited<ReturnType<typeof server.simulateTransaction>>;
+  try {
+    simulation = await server.simulateTransaction(transaction);
+  } catch (error) {
+    throw mapSimulationError(error);
+  }
+
+  if ("error" in simulation) {
+    throw mapSimulationError(simulation.error);
+  }
+
+  try {
+    return SorobanRpc.assembleTransaction(transaction, simulation)
+      .build()
+      .toXDR();
+  } catch (error) {
+    throw mapSimulationError(error);
   }
 }
 
@@ -138,47 +229,38 @@ export async function buildCreateBillTx(
 
   validatePublicKey(owner, "invalid-owner");
 
-  if (amount <= 0) throw new Error("invalid-amount");
+  if (!fitsInI128(amount) || amount <= 0) {
+    throw new BillTransactionError("invalid-amount", "invalid-amount", 400);
+  }
 
-  if (isRecurring && (!frequencyDays || frequencyDays <= 0)) {
-    throw new Error("invalid-frequency");
+  if (
+    isRecurring &&
+    (!Number.isInteger(frequencyDays) ||
+      !frequencyDays ||
+      frequencyDays < 0 ||
+      frequencyDays > 0xffff_ffff)
+  ) {
+    throw new BillTransactionError("invalid-frequency", "invalid-frequency", 400);
   }
 
   validateDueDateNotPast(dueDate);
 
-  const account = new Account(owner, "0");
-
-  const txBuilder = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: Networks.TESTNET,
-  });
-
-  // Tests expect:
-  // one-time → 4 operations
-  // recurring → 5 operations
-
-  txBuilder.addOperation(Operation.manageData({ name: "name", value: name }));
-  txBuilder.addOperation(Operation.manageData({ name: "amount", value: amount.toString() }));
-  txBuilder.addOperation(Operation.manageData({ name: "dueDate", value: dueDate }));
-  txBuilder.addOperation(
-    Operation.manageData({
-      name: "type",
-      value: isRecurring ? "recurring" : "one-time",
-    })
-  );
-
-  if (isRecurring) {
-    txBuilder.addOperation(
-      Operation.manageData({
-        name: "frequency",
-        value: String(frequencyDays),
-      })
-    );
+  let amountStroops: bigint;
+  try {
+    amountStroops = toStroops(String(amount));
+  } catch {
+    throw new BillTransactionError("invalid-amount", "invalid-amount", 400);
   }
 
-  const tx = txBuilder.setTimeout(30).build();
-
-  return tx.toXDR();
+  const dueTimestamp = Math.floor(Date.parse(dueDate) / 1000);
+  return buildBillInvocation(owner, "create_bill", [
+    new Address(owner).toScVal(),
+    nativeToScVal(name, { type: "string" }),
+    nativeToScVal(amountStroops, { type: "i128" }),
+    nativeToScVal(BigInt(dueTimestamp), { type: "u64" }),
+    nativeToScVal(isRecurring, { type: "bool" }),
+    nativeToScVal(isRecurring ? frequencyDays ?? 0 : 0, { type: "u32" }),
+  ]);
 }
 
 // ─────────────────────────────────────────────
@@ -192,19 +274,14 @@ export async function buildPayBillTx(
 
   validatePublicKey(caller, "invalid-caller");
 
-  if (!billId) throw new Error("invalid-billId");
+  if (!billId) {
+    throw new BillTransactionError("invalid-billId", "invalid-billId", 400);
+  }
 
-  const account = new Account(caller, "0");
-
-  const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: Networks.TESTNET,
-  })
-    .addOperation(Operation.manageData({ name: "pay", value: billId }))
-    .setTimeout(30)
-    .build();
-
-  return tx.toXDR();
+  return buildBillInvocation(caller, "pay_bill", [
+    new Address(caller).toScVal(),
+    nativeToScVal(billId, { type: "string" }),
+  ]);
 }
 
 // ─────────────────────────────────────────────
@@ -218,19 +295,14 @@ export async function buildCancelBillTx(
 
   validatePublicKey(caller, "invalid-caller");
 
-  if (!billId) throw new Error("invalid-billId");
+  if (!billId) {
+    throw new BillTransactionError("invalid-billId", "invalid-billId", 400);
+  }
 
-  const account = new Account(caller, "0");
-
-  const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: Networks.TESTNET,
-  })
-    .addOperation(Operation.manageData({ name: "cancel", value: billId }))
-    .setTimeout(30)
-    .build();
-
-  return tx.toXDR();
+  return buildBillInvocation(caller, "cancel_bill", [
+    new Address(caller).toScVal(),
+    nativeToScVal(billId, { type: "string" }),
+  ]);
 }
 
 export async function getAllBills(owner: string): Promise<Bill[]> {

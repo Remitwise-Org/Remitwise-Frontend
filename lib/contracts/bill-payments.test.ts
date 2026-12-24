@@ -5,29 +5,68 @@ import {
     buildCancelBillTx,
     getTotalUnpaid,
     getUnpaidBills,
+    nextDueDateFromNow,
+    validateDueDateNotPast,
 } from './bill-payments'
 import * as StellarSdk from '@stellar/stellar-sdk'
 
-vi.spyOn(StellarSdk.Horizon.Server.prototype, 'loadAccount').mockImplementation(async (accountId: string) => {
-    if (accountId.startsWith('G')) {
-        return { sequence: '123' } as any
-    }
-    throw new Error('invalid-account')
-})
+const { getAccount, simulateTransaction } = vi.hoisted(() => ({
+    getAccount: vi.fn(),
+    simulateTransaction: vi.fn(),
+}))
+
+vi.mock('@/lib/soroban/client', () => ({
+    getServer: () => ({ getAccount, simulateTransaction }),
+}))
 
 describe('bill-payments helper', () => {
     let validPublicKey: string
+    const contractId = StellarSdk.StrKey.encodeContract(Buffer.alloc(32, 1))
+
+    function decodeInvocation(xdr: string) {
+        const transaction = new StellarSdk.Transaction(xdr, StellarSdk.Networks.TESTNET)
+        const envelope = StellarSdk.xdr.TransactionEnvelope.fromXDR(xdr, 'base64')
+        const operations = envelope.v1().tx().operations()
+        expect(operations).toHaveLength(1)
+        expect(operations[0].body().switch()).toBe(
+            StellarSdk.xdr.OperationType.invokeHostFunction
+        )
+        const invocation = operations[0]
+            .body()
+            .invokeHostFunctionOp()
+            .hostFunction()
+            .invokeContract()
+        return {
+            transaction,
+            invocation,
+            args: invocation.args().map(StellarSdk.scValToNative),
+        }
+    }
 
     beforeEach(() => {
         vi.clearAllMocks()
         vi.useFakeTimers()
+        vi.stubEnv('BILL_PAYMENTS_CONTRACT_ID', contractId)
+        vi.stubEnv('SOROBAN_NETWORK', 'testnet')
         // Fixed "now": 2026-07-27T12:00:00.000Z
         vi.setSystemTime(new Date('2026-07-27T12:00:00.000Z'))
         validPublicKey = StellarSdk.Keypair.random().publicKey()
+        getAccount.mockImplementation(
+            async (accountId: string) => new StellarSdk.Account(accountId, '123')
+        )
+        simulateTransaction.mockResolvedValue({})
+        vi.spyOn(StellarSdk.SorobanRpc, 'assembleTransaction').mockImplementation(
+            (transaction) =>
+                ({ build: () => transaction }) as ReturnType<
+                    typeof StellarSdk.SorobanRpc.assembleTransaction
+                >
+        )
     })
 
     afterEach(() => {
         vi.useRealTimers()
+        vi.restoreAllMocks()
+        vi.unstubAllEnvs()
     })
 
     describe('buildCreateBillTx', () => {
@@ -42,8 +81,21 @@ describe('bill-payments helper', () => {
             expect(typeof xdr).toBe('string')
             expect(xdr.length).toBeGreaterThan(0)
 
-            const tx = new StellarSdk.Transaction(xdr, StellarSdk.Networks.TESTNET)
-            expect(tx.operations).toHaveLength(4)
+            const { transaction, invocation, args } = decodeInvocation(xdr)
+            expect(transaction.sequence).toBe('124')
+            expect(invocation.functionName().toString()).toBe('create_bill')
+            expect(invocation.contractAddress().contractId().toString()).toBe(contractId)
+            expect(args).toEqual([
+                owner,
+                name,
+                500000000n,
+                BigInt(Math.floor(Date.parse(dueDate) / 1000)),
+                false,
+                0,
+            ])
+            expect(getAccount).toHaveBeenCalledWith(owner)
+            expect(simulateTransaction).toHaveBeenCalledOnce()
+            expect(StellarSdk.SorobanRpc.assembleTransaction).toHaveBeenCalledOnce()
         })
 
         it('returns a valid XDR for a recurring bill', async () => {
@@ -57,8 +109,16 @@ describe('bill-payments helper', () => {
             const xdr = await buildCreateBillTx(owner, name, amount, dueDate, recurring, frequencyDays)
             expect(typeof xdr).toBe('string')
 
-            const tx = new StellarSdk.Transaction(xdr, StellarSdk.Networks.TESTNET)
-            expect(tx.operations).toHaveLength(5)
+            const { invocation, args } = decodeInvocation(xdr)
+            expect(invocation.functionName().toString()).toBe('create_bill')
+            expect(args).toEqual([
+                owner,
+                name,
+                800000000n,
+                BigInt(Math.floor(Date.parse(dueDate) / 1000)),
+                true,
+                frequencyDays,
+            ])
         })
 
         it('throws error for invalid owner public key', async () => {
@@ -217,8 +277,9 @@ describe('bill-payments helper', () => {
         it('returns a valid XDR for paying a bill', async () => {
             const xdr = await buildPayBillTx(validPublicKey, 'bill-123')
             expect(typeof xdr).toBe('string')
-            const tx = new StellarSdk.Transaction(xdr, StellarSdk.Networks.TESTNET)
-            expect(tx.operations).toHaveLength(1)
+            const { invocation, args } = decodeInvocation(xdr)
+            expect(invocation.functionName().toString()).toBe('pay_bill')
+            expect(args).toEqual([validPublicKey, 'bill-123'])
         })
 
         it('throws error for invalid caller', async () => {
@@ -234,8 +295,9 @@ describe('bill-payments helper', () => {
         it('returns a valid XDR for canceling a bill', async () => {
             const xdr = await buildCancelBillTx(validPublicKey, 'bill-456')
             expect(typeof xdr).toBe('string')
-            const tx = new StellarSdk.Transaction(xdr, StellarSdk.Networks.TESTNET)
-            expect(tx.operations).toHaveLength(1)
+            const { invocation, args } = decodeInvocation(xdr)
+            expect(invocation.functionName().toString()).toBe('cancel_bill')
+            expect(args).toEqual([validPublicKey, 'bill-456'])
         })
 
         it('throws error for invalid caller', async () => {
