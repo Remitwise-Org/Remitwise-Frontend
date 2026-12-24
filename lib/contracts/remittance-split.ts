@@ -4,11 +4,15 @@ import {
   BASE_FEE,
   Operation,
   SorobanRpc,
+  Contract,
+  StrKey,
+  scValToNative,
 } from "@stellar/stellar-sdk";
 import {
   getSorobanNetworkPassphrase,
   resolveContractId,
 } from "@/lib/contracts/network-resolution";
+import { getRpcUrl } from "@/lib/soroban/client";
 import type { SplitPercentages } from "@/lib/validation/percentages";
 
 // ─────────────────────────────────────────────
@@ -92,36 +96,58 @@ export interface BuildSplitTxResult {
 // Read Split
 // ─────────────────────────────────────────────
 
+/**
+ * Read the configured instance's native buckets for its owner. The current
+ * contract exposes get_config() without arguments, not a per-user lookup.
+ * A different owner is an unresolved contract mapping, never "no config".
+ */
 export async function getSplit(env: "testnet" | "mainnet"): Promise<SplitConfig | null>;
-export async function getSplit(userAddress: string): Promise<{
-  spending: number;
-  savings: number;
-  bills: number;
-  insurance: number;
-}>;
-export async function getSplit(input: string): Promise<
-  | {
-      spending: number;
-      savings: number;
-      bills: number;
-      insurance: number;
-    }
-  | SplitConfig
-  | null
-> {
-  getContractId();
-
+export async function getSplit(userAddress: string): Promise<SplitPercentages | null>;
+export async function getSplit(input: string): Promise<SplitConfig | SplitPercentages | null> {
+  const contractId = getContractId();
   if (isNetworkEnv(input)) {
     return getDefaultSplitConfig();
   }
+  if (!StrKey.isValidEd25519PublicKey(input)) {
+    throw new Error("Invalid split owner address");
+  }
 
-  await loadAccount(input);
-  return {
-    spending: 50,
-    savings: 30,
-    bills: 15,
-    insurance: 5,
-  };
+  // Simulation is never signed or submitted; no funded-account lookup needed.
+  const tx = new TransactionBuilder(new Account(input, "0"), {
+    fee: BASE_FEE,
+    networkPassphrase: getSorobanNetworkPassphrase(),
+  })
+    .addOperation(new Contract(contractId).call("get_config"))
+    .setTimeout(30)
+    .build();
+  const rpc = new SorobanRpc.Server(getRpcUrl());
+  const simulation = await rpc.simulateTransaction(tx);
+  if (!SorobanRpc.Api.isSimulationSuccess(simulation) || !simulation.result) {
+    throw new Error("Split configuration simulation failed");
+  }
+  const retval = simulation.result.retval;
+  // Soroban Option::None is Void; Some is the contained struct, not a vector.
+  if (retval.switch().name === "scvVoid") return null;
+  const config: unknown = scValToNative(retval);
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("Invalid split configuration response");
+  }
+  const fields = config as Record<string, unknown>;
+  if (fields.owner !== input) {
+    throw new Error("Configured split contract does not belong to this user; account-to-contract mapping required");
+  }
+  if (fields.initialized !== true) {
+    throw new Error("Invalid split configuration initialization state");
+  }
+  const values = [fields.spending_percent, fields.savings_percent,
+    fields.bills_percent, fields.insurance_percent];
+  if (!values.every((value) => typeof value === "number" && Number.isInteger(value)
+    && value >= 0 && value <= 100)
+    || (values as number[]).reduce((sum, value) => sum + value, 0) !== 100) {
+    throw new Error("Invalid split configuration percentages");
+  }
+  const [spending, savings, bills, insurance] = values as number[];
+  return { spending, savings, bills, insurance };
 }
 
 export async function getConfig(env: "testnet" | "mainnet"): Promise<SplitConfig | null>;
