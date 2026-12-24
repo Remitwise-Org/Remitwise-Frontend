@@ -11,6 +11,9 @@
 
 import { cachedContractCall, CONTRACT_IDS, CACHE_TTL, CacheError } from '@/lib/cache/contract-cache';
 import * as originalContract from './remittance-split';
+import { getSorobanNetwork, resolveContractId } from './network-resolution';
+import { getRpcUrl } from '@/lib/soroban/client';
+import type { SplitPercentages } from '@/lib/validation/percentages';
 
 /**
  * Get split configuration with caching and error handling
@@ -149,3 +152,21 @@ export async function calculateSplit(
 
 // Re-export types for convenience
 export type { SplitConfig, SplitAmounts } from './remittance-split';
+
+/**
+ * Native spending/savings/bills/insurance read, separate from the legacy family
+ * API. Errors are not served from stale cache or treated as absent config.
+ * Admin invalidation can use method getUserSplit and these exact args.
+ */
+export async function getUserSplit(userAddress: string): Promise<SplitPercentages | null> {
+  const env = getSorobanNetwork();
+  const contractId = resolveContractId('REMITTANCE_SPLIT', env);
+  const rpcUrl = getRpcUrl();
+  return cachedContractCall(
+    CONTRACT_IDS.REMITTANCE_SPLIT,
+    'getUserSplit',
+    { env, contractId, rpcUrl, userAddress },
+    CACHE_TTL.getSplit,
+    () => originalContract.getSplit(userAddress)
+  );
+}

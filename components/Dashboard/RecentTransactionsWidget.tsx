@@ -1,6 +1,6 @@
 "use client";
 
-import React, { memo, useCallback } from 'react';
+import React, { memo, useCallback, useState } from 'react';
 import Link from 'next/link';
 import { Check, Clock, X, ChevronRight, ArrowLeftRight } from 'lucide-react';
 import { useDensity } from '@/lib/context/DensityContext';
@@ -9,8 +9,6 @@ import WidgetErrorState from '@/components/ui/WidgetErrorState';
 import { SkeletonList } from '@/components/ui/Skeleton';
 import { useWidgetDeepLink } from '@/lib/hooks/useWidgetDeepLink';
 import { WIDGET_IDS } from '@/lib/config/widgets';
-import { formatCurrency } from '@/lib/utils/format-currency';
-import { parseISO, format } from 'date-fns';
 
 type TransactionStatus = 'Completed' | 'Pending' | 'Failed';
 
@@ -21,60 +19,6 @@ interface Transaction {
     category: string;
     amount: string;
     status: TransactionStatus;
-}
-
-// Mapper: RemittanceSummary['recentTransactions'] -> widget row format
-interface MappedTransaction {
-    id: string;
-    date: string;
-    description: string;
-    amount: string;
-    status: TransactionStatus;
-    category: string;
-}
-
-function mapRemittanceTransactions(
-    txs: Array<{
-        id: string;
-        amount: number;
-        currency: string;
-        recipient: string;
-        status: "pending" | "completed" | "failed";
-        createdAt: string;
-    }>,
-): MappedTransaction[] {
-    return txs.map((tx) => {
-        const capitalizedStatus =
-            tx.status === 'completed'
-                ? 'Completed'
-                : tx.status === 'pending'
-                    ? 'Pending'
-                    : 'Failed';
-
-        // Shortened recipient address: first 4 + last 4 chars, masked
-        const recipientDisplay =
-            tx.recipient.length > 8
-                ? tx.recipient.substring(0, 4) + '...' + tx.recipient.substring(tx.recipient.length - 4)
-                : tx.recipient;
-
-        // Description: "Remittance to G..." with shortened address
-        const description = `Remittance to ${recipientDisplay}`;
-
-        // Format date: MMM d, yyyy
-        const date = format(parseISO(tx.createdAt), 'MMM d, yyyy');
-
-        // Format amount with currency
-        const amount = formatCurrency(tx.amount, tx.currency, 'en-US');
-
-        return {
-            id: tx.id,
-            date,
-            description,
-            amount,
-            status: capitalizedStatus,
-            category: tx.currency,
-        };
-    });
 }
 
 const StatusBadge = memo(function StatusBadge({ status }: { status: TransactionStatus }) {

@@ -197,7 +197,7 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
       const skeletonContainer = document.querySelector('[aria-hidden="true"]')
       expect(skeletonContainer).toBeInTheDocument()
     })
-  )
+  })
 
   describe('dark theme', () => {
     it('skeleton respects dark theme colors', () => {
@@ -206,9 +206,9 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
       const widget = container.querySelector('div.rounded-2xl')
       expect(widget).toHaveClass('bg-[#0A0A0A]', 'border-white/10')
     })
-  )
+  })
 
-  describes 'prefers-reduced-motion', () => {
+  describe('prefers-reduced-motion', () => {
     it('respects prefers-reduced-motion', () => {
       const matchMediaMock = vi.fn().mockImplementation((query: string) => {
         return {
@@ -239,7 +239,7 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
       const skeletonElement = document.querySelector('[aria-hidden="true"]')
       expect(skeletonElement).toBeInTheDocument()
     })
-  )
+  })
 
   describe('accessibility', () => {
     it('loading skeleton has aria-busy and aria-hidden', () => {

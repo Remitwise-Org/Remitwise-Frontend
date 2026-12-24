@@ -135,7 +135,7 @@ describe('savings-goals helper', () => {
             })
             mockSimulateTransaction.mockResolvedValue({ result: { retval } } as any)
 
-            const goals = await getAllGoals('GA...owner')
+            const goals = await getAllGoals(validPublicKey)
             expect(goals).toEqual([
                 expect.objectContaining({
                     id: 'goal-1',
@@ -144,14 +144,18 @@ describe('savings-goals helper', () => {
                     currentAmount: 5000,
                 }),
             ])
+            expect(mockSimulateTransaction).toHaveBeenCalledTimes(1)
+            expect(mockSimulateTransaction.mock.calls[0][0]).toBeInstanceOf(
+                StellarSdk.Transaction
+            )
         })
 
         it('throws ContractReadError for invalid simulations', async () => {
             mockSimulateTransaction.mockResolvedValue({ error: 'simulation failed' } as any)
-            await expect(getAllGoals('GA...owner')).rejects.toThrow(ContractReadError)
+            await expect(getAllGoals(validPublicKey)).rejects.toThrow(ContractReadError)
 
             mockSimulateTransaction.mockResolvedValue({ result: {} } as any)
-            await expect(getAllGoals('GA...owner')).rejects.toThrow(ContractReadError)
+            await expect(getAllGoals(validPublicKey)).rejects.toThrow(ContractReadError)
         })
     })
 

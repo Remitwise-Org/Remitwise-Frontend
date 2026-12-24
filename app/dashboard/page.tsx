@@ -96,6 +96,7 @@ function StatGrid({ data }: { data: DashboardResponse }) {
         detail2={policiesCount}
       />
     </div>
+    </div>
   );
 }
 
@@ -185,7 +186,7 @@ export default function DashboardPage() {
           onDismiss={() => setStaleDismissed(true)}
           onRefresh={load}
         />
-      )
+      )}
 
       {isLoading && <LoadingSkeleton />}
 
