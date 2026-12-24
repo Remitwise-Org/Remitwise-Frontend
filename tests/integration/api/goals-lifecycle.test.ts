@@ -29,15 +29,30 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 // --- Mocks: replace the contract layer so no Soroban RPC / env is required ---
-vi.mock('@/lib/contracts/savings-goals', () => ({
-  buildCreateGoalTx: vi.fn(),
-  buildAddToGoalTx: vi.fn(),
-  buildWithdrawFromGoalTx: vi.fn(),
-  buildLockGoalTx: vi.fn(),
-  buildUnlockGoalTx: vi.fn(),
-  getGoal: vi.fn(),
-  isGoalCompleted: vi.fn(),
-}));
+vi.mock('@/lib/contracts/savings-goals', () => {
+  class ContractReadError extends Error {
+    constructor(
+      public readonly contractId: string,
+      public readonly method: string,
+      public readonly cause: unknown,
+    ) {
+      super(`Contract read failed - ${contractId}::${method}`);
+      this.name = 'ContractReadError';
+    }
+  }
+
+  return {
+    buildCreateGoalTx: vi.fn(),
+    buildAddToGoalTx: vi.fn(),
+    buildWithdrawFromGoalTx: vi.fn(),
+    buildLockGoalTx: vi.fn(),
+    buildUnlockGoalTx: vi.fn(),
+    getGoal: vi.fn(),
+    getAllGoals: vi.fn(),
+    isGoalCompleted: vi.fn(),
+    ContractReadError,
+  };
+});
 
 // Identity comes only from the sealed session cookie. Mock @/lib/session so
 // tests can switch between authenticated and unauthenticated callers.
@@ -67,8 +82,11 @@ import {
   buildLockGoalTx,
   buildUnlockGoalTx,
   getGoal,
+  getAllGoals,
   isGoalCompleted,
+  ContractReadError,
 } from '@/lib/contracts/savings-goals';
+import type { SavingsGoal } from '@/lib/contracts/savings-goals';
 
 import { POST as createGoal, GET as listGoals } from '@/app/api/goals/route';
 import { POST as addToGoal } from '@/app/api/goals/[id]/add/route';
@@ -116,6 +134,7 @@ const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
 beforeEach(() => {
   vi.clearAllMocks();
   authenticate();
+  vi.mocked(getAllGoals).mockResolvedValue([]);
   vi.mocked(buildCreateGoalTx).mockResolvedValue(MOCK_TX);
   vi.mocked(buildAddToGoalTx).mockResolvedValue(MOCK_TX);
   vi.mocked(buildWithdrawFromGoalTx).mockResolvedValue(MOCK_TX);
@@ -209,18 +228,92 @@ describe('POST /api/goals (create)', () => {
 });
 
 describe('GET /api/goals (list)', () => {
+  const GOALS: SavingsGoal[] = [
+    { id: 'goal-1', name: 'Emergency Fund', targetAmount: 10000, currentAmount: 4500, targetDate: 1735689600, locked: false },
+    { id: 'goal-2', name: 'Vacation Trip', targetAmount: 5000, currentAmount: 1200, targetDate: 1735689600, locked: true },
+    { id: 'goal-3', name: 'New Car', targetAmount: 25000, currentAmount: 8000, targetDate: 1735689600, locked: false },
+  ];
+
   it('rejects unauthenticated requests with 401', async () => {
     unauthenticate();
     const res = await listGoals(getReq('http://localhost/api/goals'));
     expect(res.status).toBe(401);
+    expect(getAllGoals).not.toHaveBeenCalled();
   });
 
-  it('returns a paginated list when authenticated', async () => {
+  it('returns the signed-in owner\'s goals from the contract', async () => {
+    vi.mocked(getAllGoals).mockResolvedValueOnce(GOALS);
+
     const res = await listGoals(getReq('http://localhost/api/goals'));
     expect(res.status).toBe(200);
     const body = await res.json();
-    // pagination shape: a data array plus pagination metadata
-    expect(Array.isArray(body.data)).toBe(true);
+    expect(getAllGoals).toHaveBeenCalledWith(PK);
+    expect(body.data).toEqual(GOALS);
+    expect(body.hasMore).toBe(false);
+  });
+
+  it('returns an empty list when the owner has no goals', async () => {
+    const res = await listGoals(getReq('http://localhost/api/goals'));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(getAllGoals).toHaveBeenCalledWith(PK);
+    expect(body).toEqual({ data: [], hasMore: false });
+  });
+
+  it('paginates goals with limit and cursor', async () => {
+    vi.mocked(getAllGoals).mockResolvedValue(GOALS);
+
+    const firstRes = await listGoals(
+      getReq('http://localhost/api/goals?limit=2'),
+    );
+    expect(firstRes.status).toBe(200);
+    const firstBody = await firstRes.json();
+    expect(firstBody.data.map((g: SavingsGoal) => g.id)).toEqual(['goal-1', 'goal-2']);
+    expect(firstBody.hasMore).toBe(true);
+    expect(firstBody.nextCursor).toBe('goal-2');
+
+    const secondRes = await listGoals(
+      getReq('http://localhost/api/goals?limit=2&cursor=goal-2'),
+    );
+    expect(secondRes.status).toBe(200);
+    const secondBody = await secondRes.json();
+    expect(secondBody.data.map((g: SavingsGoal) => g.id)).toEqual(['goal-3']);
+    expect(secondBody.hasMore).toBe(false);
+  });
+
+  it('returns a retryable 503 when the contract read fails', async () => {
+    vi.mocked(getAllGoals).mockRejectedValueOnce(
+      new ContractReadError('contract-id', 'getAllGoals', new Error('RPC down')),
+    );
+
+    const res = await listGoals(getReq('http://localhost/api/goals'));
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.error).toBeTruthy();
+    expect(body.retryable).toBe(true);
+  });
+
+  it('returns each caller their own goals', async () => {
+    const otherPk = 'G' + 'B'.repeat(55);
+    const otherGoal: SavingsGoal = {
+      id: 'goal-9', name: 'Other Goal', targetAmount: 500, currentAmount: 10, targetDate: 1735689600, locked: false,
+    };
+    vi.mocked(getAllGoals).mockImplementation(async (owner: string) =>
+      owner === PK ? [GOALS[0]] : [otherGoal],
+    );
+
+    const firstRes = await listGoals(getReq('http://localhost/api/goals'));
+    const firstBody = await firstRes.json();
+    expect(firstBody.data).toEqual([GOALS[0]]);
+
+    authenticate();
+    sessionState.address = otherPk;
+    const secondRes = await listGoals(getReq('http://localhost/api/goals'));
+    const secondBody = await secondRes.json();
+    expect(secondBody.data).toEqual([otherGoal]);
+
+    expect(getAllGoals).toHaveBeenNthCalledWith(1, PK);
+    expect(getAllGoals).toHaveBeenNthCalledWith(2, otherPk);
   });
 });
 

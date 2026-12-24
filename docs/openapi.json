@@ -49,8 +49,36 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized"
+          },
           "500": {
             "description": "Internal server error"
+          },
+          "503": {
+            "description": "Contract read failed; the request can be retried",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "retryable"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "retryable": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       },
@@ -3607,19 +3635,20 @@
         "type": "object",
         "required": [
           "id",
-          "title",
+          "name",
           "targetAmount",
           "currentAmount",
-          "deadline"
+          "targetDate",
+          "locked"
         ],
         "properties": {
           "id": {
             "type": "string",
             "description": "Unique identifier for the goal"
           },
-          "title": {
+          "name": {
             "type": "string",
-            "description": "Title of the savings goal"
+            "description": "Name of the savings goal"
           },
           "targetAmount": {
             "type": "number",
@@ -3629,20 +3658,13 @@
             "type": "number",
             "description": "Current amount saved"
           },
-          "deadline": {
-            "type": "string",
-            "format": "date",
-            "description": "Deadline for reaching the goal"
+          "targetDate": {
+            "type": "number",
+            "description": "Target date as a Unix timestamp in seconds"
           },
-          "createdAt": {
-            "type": "string",
-            "format": "date-time",
-            "description": "Creation timestamp"
-          },
-          "updatedAt": {
-            "type": "string",
-            "format": "date-time",
-            "description": "Last update timestamp"
+          "locked": {
+            "type": "boolean",
+            "description": "Whether the goal is locked"
           }
         }
       },
