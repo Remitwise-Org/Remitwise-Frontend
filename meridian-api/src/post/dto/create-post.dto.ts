@@ -29,14 +29,6 @@ export class CreatePostDto {
   title: string;
 
   @ApiProperty({
-    description: 'ID of the author user',
-    example: 1,
-  })
-  @IsNotEmpty()
-  @IsInt()
-  authorId: number;
-
-  @ApiProperty({
     enum: postType,
     description: 'possible value are series,story,post,page',
   })

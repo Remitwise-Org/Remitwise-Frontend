@@ -31,22 +31,40 @@ jest.mock(
   () => ({ Paginated: class Paginated {} }),
   { virtual: true },
 );
-jest.mock(
-  'src/auth/constant/auth-constant',
-  () => ({ REQUEST_USER_KEY: 'user', AUTH_TYPE_kEY: 'authType' }),
-  { virtual: true },
-);
-jest.mock('src/DTO/postparamdto', () => ({}), { virtual: true });
-jest.mock('src/DTO/create-post.dto', () => ({}), { virtual: true });
-jest.mock('src/DTO/patch-post.dto', () => ({}), { virtual: true });
-jest.mock('src/DTO/getPostdto', () => ({}), { virtual: true });
-jest.mock('src/common/pagination/dto/pagination-query.dto', () => ({}), {
-  virtual: true,
-});
 
+import {
+  ForbiddenException,
+  HttpException,
+  NotFoundException,
+} from '@nestjs/common';
 import { PostsService } from './post.service';
+import { AuditAction } from 'src/audit/audit-log.entity';
+import { Role } from 'src/auth/enums/role.enum';
+import { ActiveUserData } from 'src/auth/interfaces/active-user-data.interface';
 
 const mockAuthor = { id: 1, firstName: 'Jane', lastName: 'Doe' };
+const ownerUser: ActiveUserData = {
+  sub: 1,
+  email: 'jane@example.com',
+  role: Role.USER,
+  permissions: [],
+  verified: true,
+};
+const otherUser: ActiveUserData = {
+  sub: 42,
+  email: 'other@example.com',
+  role: Role.USER,
+  permissions: [],
+  verified: true,
+};
+const adminUser: ActiveUserData = {
+  sub: 99,
+  email: 'admin@example.com',
+  role: Role.ADMIN,
+  permissions: [],
+  verified: true,
+};
+
 const mockTags = [
   { id: 1, name: 'nestjs' },
   { id: 2, name: 'typescript' },
@@ -63,7 +81,7 @@ function makeQueryRunner(managerOverrides: Record<string, jest.Mock> = {}) {
   const manager: Record<string, jest.Mock> = {
     create: jest.fn((_, dto) => ({ id: 10, ...dto })),
     save: jest.fn(async (_, post) => post),
-    findOneBy: jest.fn(async () => ({ ...mockPost })),
+    findOne: jest.fn(async () => ({ ...mockPost })),
     ...managerOverrides,
   };
   return {
@@ -82,6 +100,7 @@ function makeQueryRunner(managerOverrides: Record<string, jest.Mock> = {}) {
 describe('PostsService', () => {
   let service: PostsService;
   let postRepository: {
+    findOne: jest.Mock;
     softDelete: jest.Mock;
     restore: jest.Mock;
   };
@@ -89,6 +108,7 @@ describe('PostsService', () => {
   let tagService: { findMultiTag: jest.Mock };
   let paginationService: { paginatedCursorQuery: jest.Mock };
   let dataSource: { createQueryRunner: jest.Mock };
+  let auditService: { log: jest.Mock };
   let currentQueryRunner: ReturnType<typeof makeQueryRunner>['runner'];
 
   beforeEach(() => {
@@ -96,6 +116,7 @@ describe('PostsService', () => {
     currentQueryRunner = runner;
 
     postRepository = {
+      findOne: jest.fn(async () => ({ ...mockPost })),
       softDelete: jest.fn(async () => ({ affected: 1 })),
       restore: jest.fn(async () => ({ affected: 1 })),
     };
@@ -109,6 +130,7 @@ describe('PostsService', () => {
       })),
     };
     dataSource = { createQueryRunner: jest.fn(() => currentQueryRunner) };
+    auditService = { log: jest.fn(async () => undefined) };
 
     service = new PostsService(
       postRepository as any,
@@ -116,6 +138,7 @@ describe('PostsService', () => {
       tagService as any,
       paginationService as any,
       dataSource as any,
+      auditService as any,
     );
   });
 
@@ -143,23 +166,128 @@ describe('PostsService', () => {
   });
 
   describe('deleteOne', () => {
-    it('soft-deletes a post by id and returns the deletion summary', async () => {
-      const result = await service.deleteOne(10);
+    it('soft-deletes a post when called by the owner', async () => {
+      const result = await service.deleteOne(10, ownerUser);
+      expect(postRepository.findOne).toHaveBeenCalledWith({
+        where: { id: 10 },
+        relations: ['author'],
+      });
       expect(postRepository.softDelete).toHaveBeenCalledWith(10);
       expect(result).toEqual({ deleted: true, id: 10 });
+    });
+
+    it('allows an admin to soft-delete another user post', async () => {
+      const result = await service.deleteOne(10, adminUser);
+      expect(postRepository.softDelete).toHaveBeenCalledWith(10);
+      expect(result).toEqual({ deleted: true, id: 10 });
+      expect(auditService.log).not.toHaveBeenCalled();
+    });
+
+    it('throws ForbiddenException and audits when a non-owner tries to delete', async () => {
+      await expect(
+        service.deleteOne(10, otherUser, '127.0.0.1'),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(postRepository.softDelete).not.toHaveBeenCalled();
+      expect(auditService.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: AuditAction.AUTHORIZATION_DENIED,
+          performedById: 42,
+          ipAddress: '127.0.0.1',
+          newValues: expect.objectContaining({
+            resourceType: 'Post',
+            resourceId: '10',
+            ownerId: 1,
+          }),
+        }),
+      );
+    });
+
+    it('throws NotFoundException when post does not exist', async () => {
+      postRepository.findOne.mockResolvedValueOnce(null);
+
+      await expect(service.deleteOne(999, ownerUser)).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(postRepository.softDelete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('restorePost', () => {
+    it('restores a soft-deleted post when called by the owner', async () => {
+      postRepository.findOne.mockResolvedValueOnce({
+        ...mockPost,
+        deletedAt: new Date(),
+      });
+
+      const result = await service.restorePost(10, ownerUser);
+      expect(postRepository.findOne).toHaveBeenCalledWith({
+        where: { id: 10 },
+        withDeleted: true,
+        relations: ['author'],
+      });
+      expect(postRepository.restore).toHaveBeenCalledWith(10);
+      expect(result).toEqual({ restored: true, id: 10 });
+    });
+
+    it('allows an admin to restore another user soft-deleted post', async () => {
+      postRepository.findOne.mockResolvedValueOnce({
+        ...mockPost,
+        deletedAt: new Date(),
+      });
+
+      const result = await service.restorePost(10, adminUser);
+      expect(postRepository.restore).toHaveBeenCalledWith(10);
+      expect(result).toEqual({ restored: true, id: 10 });
+    });
+
+    it('throws ForbiddenException and audits when a non-owner tries to restore', async () => {
+      postRepository.findOne.mockResolvedValueOnce({
+        ...mockPost,
+        deletedAt: new Date(),
+      });
+
+      await expect(
+        service.restorePost(10, otherUser, '10.0.0.2'),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(postRepository.restore).not.toHaveBeenCalled();
+      expect(auditService.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: AuditAction.AUTHORIZATION_DENIED,
+          performedById: 42,
+          ipAddress: '10.0.0.2',
+          newValues: expect.objectContaining({
+            resourceType: 'Post',
+            resourceId: '10',
+            ownerId: 1,
+          }),
+        }),
+      );
+    });
+
+    it('throws 404 HttpException when post is missing or not soft-deleted', async () => {
+      postRepository.findOne.mockResolvedValueOnce({
+        ...mockPost,
+        deletedAt: null,
+      });
+
+      await expect(service.restorePost(10, ownerUser)).rejects.toThrow(
+        HttpException,
+      );
+      expect(postRepository.restore).not.toHaveBeenCalled();
     });
   });
 
   describe('createPost', () => {
-    it('opens a transaction, resolves author + tags, persists the post, and commits', async () => {
+    it('opens a transaction, resolves author from acting user + tags, persists the post, and commits', async () => {
       const dto = {
         title: 'Hello',
         content: 'World',
-        authorId: 1,
         tags: [1, 2],
       } as any;
 
-      const result = await service.createPost(dto);
+      const result = await service.createPost(dto, ownerUser);
 
       expect(dataSource.createQueryRunner).toHaveBeenCalled();
       expect(currentQueryRunner.connect).toHaveBeenCalled();
@@ -180,7 +308,7 @@ describe('PostsService', () => {
       );
 
       await expect(
-        service.createPost({ authorId: 1, tags: [] } as any),
+        service.createPost({ tags: [] } as any, ownerUser),
       ).rejects.toThrow('disk full');
 
       expect(currentQueryRunner.rollbackTransaction).toHaveBeenCalled();
@@ -194,7 +322,7 @@ describe('PostsService', () => {
       );
 
       await expect(
-        service.createPost({ authorId: 99, tags: [] } as any),
+        service.createPost({ tags: [] } as any, ownerUser),
       ).rejects.toThrow('author not found');
 
       expect(currentQueryRunner.rollbackTransaction).toHaveBeenCalled();
@@ -203,7 +331,7 @@ describe('PostsService', () => {
   });
 
   describe('UpdatePost', () => {
-    it('opens a transaction, patches the post, saves, and commits', async () => {
+    it('opens a transaction, patches the post for owner, saves, and commits', async () => {
       const patch = {
         id: 10,
         title: 'New title',
@@ -211,15 +339,60 @@ describe('PostsService', () => {
         PostStatus: 'review',
       } as any;
 
-      const result = await service.UpdatePost(patch);
+      const result = await service.UpdatePost(patch, ownerUser);
 
       expect(currentQueryRunner.startTransaction).toHaveBeenCalled();
+      expect(currentQueryRunner.manager.findOne).toHaveBeenCalledWith(
+        expect.anything(),
+        { where: { id: 10 }, relations: ['author'] },
+      );
       expect(tagService.findMultiTag).toHaveBeenCalledWith(patch.tags);
-      expect(currentQueryRunner.manager.findOneBy).toHaveBeenCalled();
       expect(currentQueryRunner.manager.save).toHaveBeenCalled();
       expect(currentQueryRunner.commitTransaction).toHaveBeenCalled();
       expect(currentQueryRunner.rollbackTransaction).not.toHaveBeenCalled();
       expect(result).toBeDefined();
+    });
+
+    it('allows an admin to update another user post', async () => {
+      await service.UpdatePost({ id: 10, title: 'Admin edit' } as any, adminUser);
+
+      expect(currentQueryRunner.manager.save).toHaveBeenCalled();
+      expect(currentQueryRunner.commitTransaction).toHaveBeenCalled();
+      expect(auditService.log).not.toHaveBeenCalled();
+    });
+
+    it('throws ForbiddenException, rolls back, and audits when a non-owner updates', async () => {
+      await expect(
+        service.UpdatePost({ id: 10, tags: [2] } as any, otherUser, '10.0.0.3'),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(tagService.findMultiTag).not.toHaveBeenCalled();
+      expect(currentQueryRunner.manager.save).not.toHaveBeenCalled();
+      expect(currentQueryRunner.rollbackTransaction).toHaveBeenCalled();
+      expect(currentQueryRunner.release).toHaveBeenCalled();
+      expect(auditService.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: AuditAction.AUTHORIZATION_DENIED,
+          performedById: 42,
+          ipAddress: '10.0.0.3',
+          newValues: expect.objectContaining({
+            resourceType: 'Post',
+            resourceId: '10',
+            ownerId: 1,
+          }),
+        }),
+      );
+    });
+
+    it('throws NotFoundException and rolls back when post is missing', async () => {
+      currentQueryRunner.manager.findOne.mockResolvedValueOnce(null);
+
+      await expect(
+        service.UpdatePost({ id: 999, tags: [] } as any, ownerUser),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(currentQueryRunner.rollbackTransaction).toHaveBeenCalled();
+      expect(currentQueryRunner.release).toHaveBeenCalled();
     });
 
     it('rolls back and rethrows when the manager save fails during update', async () => {
@@ -228,7 +401,7 @@ describe('PostsService', () => {
       );
 
       await expect(
-        service.UpdatePost({ id: 10, tags: [] } as any),
+        service.UpdatePost({ id: 10, tags: [] } as any, ownerUser),
       ).rejects.toThrow('constraint violation');
 
       expect(currentQueryRunner.rollbackTransaction).toHaveBeenCalled();
@@ -244,16 +417,20 @@ describe('PostsService', () => {
         imageUrl: 'img.png',
         postType: 'post',
         postStatus: 'draft',
+        author: mockAuthor,
         tags: [],
       };
-      currentQueryRunner.manager.findOneBy.mockResolvedValueOnce({
+      currentQueryRunner.manager.findOne.mockResolvedValueOnce({
         ...existing,
       });
       currentQueryRunner.manager.save.mockImplementationOnce(
         async (_, post) => post,
       );
 
-      const result = await service.UpdatePost({ id: 10, tags: [] } as any);
+      const result = await service.UpdatePost(
+        { id: 10, tags: [] } as any,
+        ownerUser,
+      );
 
       expect(result.title).toBe('Same');
       expect(result.imageUrl).toBe('img.png');
