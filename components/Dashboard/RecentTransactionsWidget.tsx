@@ -21,14 +21,6 @@ interface Transaction {
     status: TransactionStatus;
 }
 
-const mockTransactions: Transaction[] = [
-    { id: '1', date: 'Jan 28, 2026', description: 'Remittance to Philippines', category: 'Transfer',  amount: '$300.00', status: 'Completed' },
-    { id: '2', date: 'Jan 25, 2026', description: 'Electricity Bill Payment',  category: 'Bill',      amount: '$60.00',  status: 'Completed' },
-    { id: '3', date: 'Jan 22, 2026', description: 'Insurance Premium',         category: 'Insurance', amount: '$30.00',  status: 'Pending'   },
-    { id: '4', date: 'Jan 20, 2026', description: 'School Fees Payment',       category: 'Bill',      amount: '$120.00', status: 'Completed' },
-    { id: '5', date: 'Jan 18, 2026', description: 'Remittance to India',       category: 'Transfer',  amount: '$250.00', status: 'Failed'    },
-];
-
 const StatusBadge = memo(function StatusBadge({ status }: { status: TransactionStatus }) {
     const configs = {
         Completed: { icon: Check, color: 'text-[#DC2626]',  bgColor: 'bg-[#DC2626]/10',  borderColor: 'border-[#DC2626]/20' },
@@ -46,17 +38,20 @@ const StatusBadge = memo(function StatusBadge({ status }: { status: TransactionS
 
 interface RecentTransactionsWidgetProps {
     /** Pass an empty array to show the empty state */
-    transactions?: Transaction[];
-    /** Pass true to show the error state */
+    transactions: Transaction[];
+    /** Optional error state handler */
     hasError?: boolean;
     /** Pass true to show the loading skeleton */
     isLoading?: boolean;
+    /** Callback when user retries from error state */
+    onRetry?: () => void;
 }
 
 const RecentTransactionsWidget = ({
-    transactions = mockTransactions,
+    transactions,
     hasError = false,
     isLoading = false,
+    onRetry,
 }: RecentTransactionsWidgetProps) => {
     const { density } = useDensity();
     const isCompact = density === 'compact';
@@ -94,7 +89,7 @@ const RecentTransactionsWidget = ({
                     <SkeletonList variant="table" rows={5} />
                 </div>
             ) : hasError ? (
-                <WidgetErrorState message="We couldn't load your transactions. Please try again." onRetry={handleRetry} />
+                <WidgetErrorState message="We couldn't load your transactions. Please try again." onRetry={onRetry ?? handleRetry} />
             ) : isEmpty ? (
                 <WidgetEmptyState icon={ArrowLeftRight} title="No transactions yet" description="Send money to a recipient and your activity will appear here." ctaLabel="Send money" ctaHref="/send" />
             ) : (
