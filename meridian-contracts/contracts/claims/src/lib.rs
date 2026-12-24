@@ -1,10 +1,11 @@
 #![no_std]
 
-use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env, IntoVal};
+use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, IntoVal, Vec};
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::events::emit_event_with;
 use stellar_insured_lib::state_root::get_state_root;
-use stellar_insured_lib::{ClaimStatus, InsuranceClaim, InsurancePolicy, PolicyStatus, PoolStats};
+use stellar_insured_lib::{ClaimStatus, InsuranceClaim, InsurancePolicy, PolicyStatus};
+use stellar_insured_risk_pool::RiskPoolContractClient;
 
 #[contracttype]
 #[derive(Clone)]
@@ -218,13 +219,10 @@ impl ClaimsContract {
 
         // #410: Check risk pool balance before payout
         let risk_pool: Address = env.storage().instance().get(&DataKey::RiskPool).unwrap();
+        let pool_client = RiskPoolContractClient::new(&env, &risk_pool);
 
         // Get pool stats to verify available capital
-        let pool_stats: PoolStats = env.invoke_contract(
-            &risk_pool,
-            &symbol_short!("get_stats"),
-            soroban_sdk::Vec::new(&env),
-        );
+        let pool_stats: PoolStats = pool_client.get_pool_stats(&env);
 
         if pool_stats.available_capital < claim.amount {
             panic!("Insufficient risk pool funds for payout");
@@ -232,17 +230,7 @@ impl ClaimsContract {
 
         // Cross-contract call to Risk Pool to payout
         // payout_claim(recipient, amount)
-        let risk_pool: Address = env.storage().instance().get(&DataKey::RiskPool).unwrap();
-
-        env.invoke_contract::<()>(
-            &risk_pool,
-            &symbol_short!("payout"),
-            soroban_sdk::vec![
-                &env,
-                claim.claimant.clone().into_val(&env),
-                claim.amount.into_val(&env)
-            ],
-        );
+        pool_client.payout_claim(&env, claim.claimant.clone(), claim.amount);
 
         // Update total claimed in policy contract
         let policy_contract: Address = env
