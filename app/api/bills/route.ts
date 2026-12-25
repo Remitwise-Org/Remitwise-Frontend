@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@/lib/auth';
-import { getAllBills, getBill } from '@/lib/contracts/bill-payments';
+import { buildCreateBillTx, getAllBills, getBill } from '@/lib/contracts/bill-payments';
 import { jsonSuccess, jsonError } from '@/lib/api/types';
 import { isValidPaginationCursor, paginateData, validatePaginationParams } from '@/lib/utils/pagination';
 
@@ -67,23 +67,53 @@ async function postHandler(request: NextRequest, session: string) {
   try {
     const body = await request.json();
     const { name, amount, dueDate, recurring, frequencyDays } = body;
+    const numAmount = Number(amount);
+    const numFrequencyDays = frequencyDays == null ? undefined : Number(frequencyDays);
 
     if (!name || typeof name !== 'string') {
       return jsonError('VALIDATION_ERROR', 'name is required');
     }
-    if (!(amount > 0)) {
+    if (!Number.isFinite(numAmount) || !(numAmount > 0)) {
       return jsonError('VALIDATION_ERROR', 'amount must be greater than 0');
     }
-    if (!dueDate || Number.isNaN(Date.parse(dueDate))) {
+    if (typeof dueDate !== 'string' || !dueDate || Number.isNaN(Date.parse(dueDate))) {
       return jsonError('VALIDATION_ERROR', 'dueDate must be a valid ISO date string');
     }
-    if (recurring && !(frequencyDays > 0)) {
+    if (Date.parse(dueDate) <= Date.now()) {
+      return jsonError('VALIDATION_ERROR', 'dueDate must be in the future');
+    }
+    if (
+      recurring &&
+      (!Number.isInteger(numFrequencyDays) ||
+        !numFrequencyDays ||
+        numFrequencyDays < 0 ||
+        numFrequencyDays > 0xffff_ffff)
+    ) {
       return jsonError('VALIDATION_ERROR', 'frequencyDays must be greater than 0 when recurring is true');
     }
 
-    return jsonSuccess({
-      message: 'Validation passed. Use POST /api/bills with owner public key to build XDR.',
-    });
+    try {
+      const xdr = await buildCreateBillTx(
+        session,
+        name,
+        numAmount,
+        dueDate,
+        Boolean(recurring),
+        numFrequencyDays
+      );
+      return jsonSuccess({ xdr });
+    } catch (error) {
+      if (error instanceof Error && "status" in error) {
+        const status = (error as Error & { status: unknown }).status;
+        if (status === 400) {
+          return jsonError('VALIDATION_ERROR', error.message);
+        }
+        if (status === 502) {
+          return jsonError('CONTRACT_ERROR', error.message);
+        }
+      }
+      throw error;
+    }
   } catch (err) {
     console.error('[POST /api/bills]', err);
     return jsonError('INTERNAL_ERROR', 'Failed to process bill creation');

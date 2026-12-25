@@ -34,8 +34,26 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     const xdr = await buildCancelBillTx(caller, billId)
     return NextResponse.json({ xdr })
-  } catch (err: any) {
+  } catch (err: unknown) {
     const t = getTranslator(req);
-    return NextResponse.json({ error: err?.message || t('errors.internal_server_error') }, { status: 500 })
+    const message = err instanceof Error ? err.message : t('errors.internal_server_error');
+    const status =
+      typeof err === 'object' &&
+      err !== null &&
+      'status' in err &&
+      typeof err.status === 'number'
+        ? err.status
+        : 500;
+    const code =
+      typeof err === 'object' &&
+      err !== null &&
+      'code' in err &&
+      typeof err.code === 'string'
+        ? err.code
+        : undefined;
+    return NextResponse.json(
+      { error: message, ...(code ? { code } : {}) },
+      { status }
+    )
   }
 }
