@@ -49,8 +49,36 @@
               }
             }
           },
+          "401": {
+            "description": "Unauthorized"
+          },
           "500": {
             "description": "Internal server error"
+          },
+          "503": {
+            "description": "Contract read failed; the request can be retried",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "retryable"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "retryable": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       },
@@ -3306,6 +3334,97 @@
         }
       }
     },
+    "/v1/transactions/submit": {
+      "post": {
+        "summary": "Submit Signed Stellar Transaction",
+        "description": "Validates and submits a signed Stellar transaction XDR to Horizon for the authenticated wallet.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "signedXdr"
+                ],
+                "properties": {
+                  "signedXdr": {
+                    "type": "string"
+                  },
+                  "networkPassphrase": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Transaction submitted to Stellar Horizon",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "hash",
+                    "ledger"
+                  ],
+                  "properties": {
+                    "hash": {
+                      "type": "string"
+                    },
+                    "ledger": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid XDR, wrong network passphrase, unsupported envelope, source mismatch, or Stellar validation failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stellar sequence or timing conflict or idempotency key in progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Stellar Horizon submission error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/remittance/status/{txHash}": {
       "get": {
         "summary": "v1 remittance status txHash (GET)",
@@ -3516,19 +3635,20 @@
         "type": "object",
         "required": [
           "id",
-          "title",
+          "name",
           "targetAmount",
           "currentAmount",
-          "deadline"
+          "targetDate",
+          "locked"
         ],
         "properties": {
           "id": {
             "type": "string",
             "description": "Unique identifier for the goal"
           },
-          "title": {
+          "name": {
             "type": "string",
-            "description": "Title of the savings goal"
+            "description": "Name of the savings goal"
           },
           "targetAmount": {
             "type": "number",
@@ -3538,20 +3658,13 @@
             "type": "number",
             "description": "Current amount saved"
           },
-          "deadline": {
-            "type": "string",
-            "format": "date",
-            "description": "Deadline for reaching the goal"
+          "targetDate": {
+            "type": "number",
+            "description": "Target date as a Unix timestamp in seconds"
           },
-          "createdAt": {
-            "type": "string",
-            "format": "date-time",
-            "description": "Creation timestamp"
-          },
-          "updatedAt": {
-            "type": "string",
-            "format": "date-time",
-            "description": "Last update timestamp"
+          "locked": {
+            "type": "boolean",
+            "description": "Whether the goal is locked"
           }
         }
       },

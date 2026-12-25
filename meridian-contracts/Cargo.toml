@@ -27,6 +27,7 @@ soroban-sdk = "=20.0.0"
 ink = "5.1.1"
 scale = { package = "parity-scale-codec", version = "3.7.5", default-features = false, features = ["derive"] }
 scale-info = { version = "2.10.0", default-features = false, features = ["derive"] }
+quote = "1.0.47"
 # Zero-knowledge proof stack (Groth16 over Bn254) — used by the ZK compliance,
 # oracle, and AI-valuation contracts (see docs/zk-integration.md)
 ark-bn254 = { version = "0.4", default-features = false }

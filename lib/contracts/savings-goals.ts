@@ -116,9 +116,25 @@ export async function getAllGoals(owner: string): Promise<SavingsGoal[]> {
 
   try {
     const contract = new StellarSdk.Contract(contractId);
-    const operation = contract.call('get_all_goals', StellarSdk.nativeToScVal(owner));
+    const operation = contract.call(
+      'get_all_goals',
+      StellarSdk.nativeToScVal(owner, { type: 'address' })
+    );
+
+    // Simulation never submits the transaction, so a throwaway source account
+    // with sequence 0 is enough.
+    const sourceKey = StellarSdk.StrKey.encodeEd25519PublicKey(Buffer.alloc(32));
+    const sourceAccount = new StellarSdk.Account(sourceKey, '0');
+    const transaction = new StellarSdk.TransactionBuilder(sourceAccount, {
+      fee: StellarSdk.BASE_FEE,
+      networkPassphrase: getNetworkPassphrase(),
+    })
+      .addOperation(operation)
+      .setTimeout(300)
+      .build();
+
     const response = await withReadRetry('getAllGoals', () =>
-      getServer().simulateTransaction(operation as any)
+      getServer().simulateTransaction(transaction)
     );
 
     if (!('result' in response)) {

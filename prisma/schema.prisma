@@ -79,7 +79,7 @@ model RecurringRun {
   schedule         RecurringRemittance @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
   dueAt            DateTime
   recipientAddress String
-  amount           Float
+  amountStroops    BigInt             // integer stroops (1 unit = 10,000,000)
   currency         String
   status           String             @default("pending")
   createdAt        DateTime           @default(now())
@@ -101,6 +101,9 @@ model AnchorFlow {
   reconcileAttempts   Int      @default(0)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
+
+  // Created by 20260623120000_add_anchor_flow; declared so it is kept.
+  @@index([userAddress], map: "AnchorFlow_userAddress_index")
 }
 
 model AuditEvent {
@@ -124,5 +127,25 @@ model AuthNonce {
   address   String   @id
   nonce     String
   expiresAt DateTime
+}
+
+model EmergencyTransferEvent {
+  id                  String   @id @default(cuid())
+  userId              String
+  recipientAddress    String
+  amountStroops       BigInt
+  assetCode           String
+  assetIssuer         String?
+  transactionId       String?
+  memo                String?
+  fee                 String
+  emergencyFeeApplied Boolean  @default(false)
+  status              String   @default("pending")
+  metadata            String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([transactionId])
 }
 

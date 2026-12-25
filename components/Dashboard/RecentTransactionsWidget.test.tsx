@@ -42,7 +42,7 @@ afterEach(() => {
 describe('RecentTransactionsWidget — isLoading and precedence', () => {
   describe('loading state', () => {
     it('renders skeleton table when isLoading is true', () => {
-      renderWithProviders(<RecentTransactionsWidget isLoading />)
+      renderWithProviders(<RecentTransactionsWidget isLoading transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       // Loading state should have aria-busy
       const loadingContainer = document.querySelector('[aria-busy="true"]')
@@ -57,7 +57,7 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
     })
 
     it('skeleton matches table layout on desktop', () => {
-      const { container } = renderWithProviders(<RecentTransactionsWidget isLoading />)
+      const { container } = renderWithProviders(<RecentTransactionsWidget isLoading transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       // SkeletonList renders a table structure with md:block hidden:md classes
       const skeletonContainer = document.querySelector('[aria-hidden="true"]')
@@ -69,7 +69,7 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
     })
 
     it('skeleton matches mobile layout', () => {
-      const { container } = renderWithProviders(<RecentTransactionsWidget isLoading />)
+      const { container } = renderWithProviders(<RecentTransactionsWidget isLoading transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       // md:hidden shows mobile cards on small screens
       const widget = container.querySelector('div.rounded-2xl')
@@ -81,7 +81,7 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
     })
 
     it('skeleton renders 5 rows matching default transaction count', () => {
-      renderWithProviders(<RecentTransactionsWidget isLoading />)
+      renderWithProviders(<RecentTransactionsWidget isLoading transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       const loadingContainer = document.querySelector('[aria-busy="true"]')
       expect(loadingContainer).toBeInTheDocument()
@@ -95,7 +95,7 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
 
   describe('state precedence', () => {
     it('isLoading takes precedence over hasError', () => {
-      renderWithProviders(<RecentTransactionsWidget isLoading hasError />)
+      renderWithProviders(<RecentTransactionsWidget isLoading hasError transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       // Should show loading
       const loadingContainer = document.querySelector('[aria-busy="true"]')
@@ -133,7 +133,7 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
     })
 
     it('renders content when no loading, error, or empty states', () => {
-      renderWithProviders(<RecentTransactionsWidget />)
+      renderWithProviders(<RecentTransactionsWidget transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       expect(screen.getByRole('heading', { name: /recent transactions/i })).toBeInTheDocument()
       expect(screen.getByText(/last 5 activities/i)).toBeInTheDocument()
@@ -143,14 +143,14 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
 
   describe('no cumulative layout shift (CLS)', () => {
     it('skeleton and content share the same widget container', () => {
-      const { container, rerender } = renderWithProviders(<RecentTransactionsWidget isLoading />)
+      const { container, rerender } = renderWithProviders(<RecentTransactionsWidget isLoading transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       const skeletonWidget = container.querySelector('div.rounded-2xl')
       expect(skeletonWidget).toHaveClass('bg-[#0A0A0A]', 'rounded-2xl', 'border', 'border-white/10', 'p-6')
 
       rerender(
         <DensityProvider>
-          <RecentTransactionsWidget />
+          <RecentTransactionsWidget transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />
         </DensityProvider>,
       )
 
@@ -167,7 +167,7 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
 
   describe('mobile vs desktop', () => {
     it('desktop shows table view when not loading', () => {
-      renderWithProviders(<RecentTransactionsWidget />)
+      renderWithProviders(<RecentTransactionsWidget transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       // Table should exist (hidden md:block means visible on desktop)
       const table = screen.queryByRole('table')
@@ -175,15 +175,15 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
     })
 
     it('skeleton matches desktop table structure', () => {
-      renderWithProviders(<RecentTransactionsWidget isLoading />)
+      renderWithProviders(<RecentTransactionsWidget isLoading transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
-      // Skeleton with variant="table" renders desktop layout structure
+      // Skeleton with skeleton renders desktop layout structure
       const skeletonContainer = document.querySelector('[aria-hidden="true"]')
       expect(skeletonContainer).toBeInTheDocument()
     })
 
     it('mobile shows card view when not loading', () => {
-      renderWithProviders(<RecentTransactionsWidget />)
+      renderWithProviders(<RecentTransactionsWidget transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       // On mobile, individual transaction cards render
       const transactions = screen.getAllByText(/jan \d{2}, 2026/i)
@@ -191,7 +191,7 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
     })
 
     it('skeleton matches mobile card structure', () => {
-      renderWithProviders(<RecentTransactionsWidget isLoading />)
+      renderWithProviders(<RecentTransactionsWidget isLoading transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       // SkeletonList adapts to both desktop and mobile
       const skeletonContainer = document.querySelector('[aria-hidden="true"]')
@@ -201,7 +201,7 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
 
   describe('dark theme', () => {
     it('skeleton respects dark theme colors', () => {
-      const { container } = renderWithProviders(<RecentTransactionsWidget isLoading />)
+      const { container } = renderWithProviders(<RecentTransactionsWidget isLoading transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       const widget = container.querySelector('div.rounded-2xl')
       expect(widget).toHaveClass('bg-[#0A0A0A]', 'border-white/10')
@@ -229,7 +229,7 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
         configurable: true,
       })
 
-      renderWithProviders(<RecentTransactionsWidget isLoading />)
+      renderWithProviders(<RecentTransactionsWidget isLoading transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       // Verify loading state renders
       const loadingContainer = document.querySelector('[aria-busy="true"]')
@@ -243,14 +243,14 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
 
   describe('accessibility', () => {
     it('loading skeleton has aria-busy and aria-hidden', () => {
-      renderWithProviders(<RecentTransactionsWidget isLoading />)
+      renderWithProviders(<RecentTransactionsWidget isLoading transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       const loadingContainer = document.querySelector('[aria-busy="true"]')
       expect(loadingContainer).toHaveAttribute('aria-hidden', 'true')
     })
 
     it('error state has aria-alert role', () => {
-      renderWithProviders(<RecentTransactionsWidget hasError />)
+      renderWithProviders(<RecentTransactionsWidget hasError transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       const alert = screen.getByRole('alert')
       expect(alert).toBeInTheDocument()
@@ -264,14 +264,14 @@ describe('RecentTransactionsWidget — isLoading and precedence', () => {
     })
 
     it('content state has proper semantic heading', () => {
-      renderWithProviders(<RecentTransactionsWidget />)
+      renderWithProviders(<RecentTransactionsWidget transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       const heading = screen.getByRole('heading', { name: /recent transactions/i })
       expect(heading).toBeInTheDocument()
     })
 
     it('table has proper header row', () => {
-      renderWithProviders(<RecentTransactionsWidget />)
+      renderWithProviders(<RecentTransactionsWidget transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
 
       const table = screen.getByRole('table')
       expect(table).toBeInTheDocument()

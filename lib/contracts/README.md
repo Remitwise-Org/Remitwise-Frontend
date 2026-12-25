@@ -37,6 +37,19 @@ Server-side contract modules resolve IDs from `SOROBAN_NETWORK` (`testnet` or
 
 Shared resolver: `lib/contracts/network-resolution.ts`.
 
+## bill-payments.ts
+
+Bill reads are simulated against the Soroban bill-payments contract using the
+server-only client. Configure `BILL_PAYMENTS_CONTRACT_ID_TESTNET` and/or
+`BILL_PAYMENTS_CONTRACT_ID_MAINNET` (or use `CONTRACT_IDS_JSON`).
+
+`getAllBills`, `getBill`, and `getUnpaidBills` read the contract's
+`get_all_bills`, `get_bill`, and `get_unpaid_bills` methods respectively.
+Amounts are decoded from stroops to XLM units and ledger timestamps to ISO
+dates. If no bill-payments contract ID is configured, list reads return an
+empty list; RPC failures propagate unless a cached value is available for
+stale-if-error fallback.
+
 ## family-wallet.ts
 
 Contract read/write layer for the family wallet functionality.

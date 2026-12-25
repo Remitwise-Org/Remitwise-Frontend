@@ -2,9 +2,9 @@
 
 import { motion } from 'framer-motion';
 import { containerVariants, sectionReveal, sectionViewport } from '@/lib/animations/variants';
-import { StreamChartCard } from './stream/StreamChartCard';
-import { FeatureGrid } from './stream/FeatureGrid';
-import { EarningsCalculator } from './stream/EarningsCalculator';
+import { StreamChartCard } from './streams/StreamChartCard';
+import { FeatureGrid } from './streams/FeatureGrid';
+import EarningsCalculator from './streams/EarningsCalculator';
 
 export function StreamSection() {
   return (

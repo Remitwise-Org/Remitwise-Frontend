@@ -15,7 +15,7 @@ describe("useElementSize update behaviour", () => {
     unobserveMock = vi.fn();
     disconnectMock = vi.fn();
 
-    ResizeObserverMock = vi.fn((cb) => {
+    ResizeObserverMock = vi.fn(function (cb) {
       triggerResize = cb;
       return {
         observe: observeMock,
@@ -42,10 +42,10 @@ describe("useElementSize update behaviour", () => {
           { minLength: 1, maxLength: 20 }
         ),
         (sizes) => {
-          const { result, unmount } = renderHook(() => useElementSize());
-          
           const element = document.createElement("div");
-          (result.current.ref as any).current = element;
+          const { result, unmount } = renderHook(() => useElementSize(element));
+
+          expect(observeMock).toHaveBeenCalledWith(element);
 
           for (const size of sizes) {
             act(() => {
@@ -61,7 +61,7 @@ describe("useElementSize update behaviour", () => {
             expect(result.current.width).toBe(size.width);
             expect(result.current.height).toBe(size.height);
           }
-          
+
           unmount();
         }
       )
@@ -69,8 +69,9 @@ describe("useElementSize update behaviour", () => {
   });
 
   it("ignores_empty_resize_entries", () => {
-    const { result, unmount } = renderHook(() => useElementSize());
-    
+    const element = document.createElement("div");
+    const { result, unmount } = renderHook(() => useElementSize(element));
+
     act(() => {
       if (triggerResize) {
         triggerResize([]); // Empty array
@@ -83,7 +84,8 @@ describe("useElementSize update behaviour", () => {
     unmount();
   });
 it("handles_multiple_resize_entries", () => {
-  const { result, unmount } = renderHook(() => useElementSize());
+  const element = document.createElement("div");
+  const { result, unmount } = renderHook(() => useElementSize(element));
   const sizes = [{ width: 100, height: 200 }, { width: 300, height: 400 }, { width: 500, height: 600 }];
   act(() => {
     if (triggerResize) {

@@ -4,11 +4,11 @@
  * Routes under test:
  *   POST /api/goals                  (create)        — withAuth(lib/auth.ts)
  *   GET  /api/goals                  (list)          — withAuth(lib/auth.ts)
- *   POST /api/goals/[id]/add         (add funds)     — getSessionFromRequest
- *   POST /api/goals/[id]/withdraw    (withdraw)      — getSessionFromRequest
- *   POST /api/goals/[id]/lock        (lock)          — getSessionFromRequest
- *   POST /api/goals/[id]/unlock      (unlock)        — getSessionFromRequest
- *   GET  /api/goals/[id]/completed   (completed?)    — x-public-key header
+ *   POST /api/goals/[id]/add         (add funds)     — requireAuth (sealed session)
+ *   POST /api/goals/[id]/withdraw    (withdraw)      — requireAuth (sealed session)
+ *   POST /api/goals/[id]/lock        (lock)          — requireAuth (sealed session)
+ *   POST /api/goals/[id]/unlock      (unlock)        — requireAuth (sealed session)
+ *   GET  /api/goals/[id]/completed   (completed?)    — requireAuth (sealed session)
  *
  * IMPORTANT — where lifecycle state is enforced:
  * The add/withdraw/lock/unlock routes are *transaction builders*. They
@@ -29,19 +29,50 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 // --- Mocks: replace the contract layer so no Soroban RPC / env is required ---
-vi.mock('@/lib/contracts/savings-goals', () => ({
-  buildCreateGoalTx: vi.fn(),
-  buildAddToGoalTx: vi.fn(),
-  buildWithdrawFromGoalTx: vi.fn(),
-  buildLockGoalTx: vi.fn(),
-  buildUnlockGoalTx: vi.fn(),
-  getGoal: vi.fn(),
-  isGoalCompleted: vi.fn(),
-}));
+vi.mock('@/lib/contracts/savings-goals', () => {
+  class ContractReadError extends Error {
+    constructor(
+      public readonly contractId: string,
+      public readonly method: string,
+      public readonly cause: unknown,
+    ) {
+      super(`Contract read failed - ${contractId}::${method}`);
+      this.name = 'ContractReadError';
+    }
+  }
 
-// withAuth's cookie fallback calls getSession(); make it deterministic.
+  return {
+    buildCreateGoalTx: vi.fn(),
+    buildAddToGoalTx: vi.fn(),
+    buildWithdrawFromGoalTx: vi.fn(),
+    buildLockGoalTx: vi.fn(),
+    buildUnlockGoalTx: vi.fn(),
+    getGoal: vi.fn(),
+    getAllGoals: vi.fn(),
+    isGoalCompleted: vi.fn(),
+    ContractReadError,
+  };
+});
+
+// Identity comes only from the sealed session cookie. Mock @/lib/session so
+// tests can switch between authenticated and unauthenticated callers.
+const sessionState = vi.hoisted(() => ({ address: null as string | null }));
+
 vi.mock('@/lib/session', () => ({
-  getSession: vi.fn(async () => null),
+  getSession: vi.fn(async () =>
+    sessionState.address
+      ? { address: sessionState.address, createdAt: 0, expiresAt: Date.now() + 60_000 }
+      : null,
+  ),
+  requireAuth: vi.fn(async () => {
+    if (!sessionState.address) {
+      throw new Response(JSON.stringify({ error: 'Unauthorized' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return { address: sessionState.address };
+  }),
 }));
 
 import {
@@ -51,8 +82,11 @@ import {
   buildLockGoalTx,
   buildUnlockGoalTx,
   getGoal,
+  getAllGoals,
   isGoalCompleted,
+  ContractReadError,
 } from '@/lib/contracts/savings-goals';
+import type { SavingsGoal } from '@/lib/contracts/savings-goals';
 
 import { POST as createGoal, GET as listGoals } from '@/app/api/goals/route';
 import { POST as addToGoal } from '@/app/api/goals/[id]/add/route';
@@ -70,8 +104,13 @@ const PK = 'G' + 'A'.repeat(55);
 const MOCK_XDR = 'AAAA_MOCK_XDR';
 const MOCK_TX = { xdr: MOCK_XDR };
 
-/** Auth header accepted by both withAuth and getSessionFromRequest. */
-const AUTHED = { 'x-stellar-public-key': PK } as const;
+function authenticate() {
+  sessionState.address = PK;
+}
+
+function unauthenticate() {
+  sessionState.address = null;
+}
 
 function postReq(
   url: string,
@@ -94,6 +133,8 @@ const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  authenticate();
+  vi.mocked(getAllGoals).mockResolvedValue([]);
   vi.mocked(buildCreateGoalTx).mockResolvedValue(MOCK_TX);
   vi.mocked(buildAddToGoalTx).mockResolvedValue(MOCK_TX);
   vi.mocked(buildWithdrawFromGoalTx).mockResolvedValue(MOCK_TX);
@@ -106,6 +147,7 @@ beforeEach(() => {
 // ===========================================================================
 describe('POST /api/goals (create)', () => {
   it('rejects unauthenticated requests with 401', async () => {
+    unauthenticate();
     const res = await createGoal(
       postReq('http://localhost/api/goals', {
         name: 'Car',
@@ -119,12 +161,24 @@ describe('POST /api/goals (create)', () => {
     expect(buildCreateGoalTx).not.toHaveBeenCalled();
   });
 
+  it('rejects spoofed x-user and x-stellar-public-key headers with 401', async () => {
+    unauthenticate();
+    const res = await createGoal(
+      postReq(
+        'http://localhost/api/goals',
+        { name: 'Car', targetAmount: 1000, targetDate: '2999-01-01' },
+        { 'x-user': PK, 'x-stellar-public-key': PK },
+      ),
+    );
+    expect(res.status).toBe(401);
+    expect(buildCreateGoalTx).not.toHaveBeenCalled();
+  });
+
   it('creates a goal and returns the built XDR when authenticated + valid', async () => {
     const res = await createGoal(
       postReq(
         'http://localhost/api/goals',
         { name: 'Car', targetAmount: 1000, targetDate: '2999-01-01' },
-        AUTHED,
       ),
     );
     expect(res.status).toBe(200);
@@ -138,7 +192,6 @@ describe('POST /api/goals (create)', () => {
       postReq(
         'http://localhost/api/goals',
         { targetAmount: 1000, targetDate: '2999-01-01' },
-        AUTHED,
       ),
     );
     expect(res.status).toBe(400);
@@ -152,7 +205,6 @@ describe('POST /api/goals (create)', () => {
       postReq(
         'http://localhost/api/goals',
         { name: 'Car', targetAmount: -5, targetDate: '2999-01-01' },
-        AUTHED,
       ),
     );
     expect(res.status).toBe(400);
@@ -166,7 +218,6 @@ describe('POST /api/goals (create)', () => {
       postReq(
         'http://localhost/api/goals',
         { name: 'Car', targetAmount: 1000, targetDate: '2000-01-01' },
-        AUTHED,
       ),
     );
     expect(res.status).toBe(400);
@@ -177,17 +228,92 @@ describe('POST /api/goals (create)', () => {
 });
 
 describe('GET /api/goals (list)', () => {
+  const GOALS: SavingsGoal[] = [
+    { id: 'goal-1', name: 'Emergency Fund', targetAmount: 10000, currentAmount: 4500, targetDate: 1735689600, locked: false },
+    { id: 'goal-2', name: 'Vacation Trip', targetAmount: 5000, currentAmount: 1200, targetDate: 1735689600, locked: true },
+    { id: 'goal-3', name: 'New Car', targetAmount: 25000, currentAmount: 8000, targetDate: 1735689600, locked: false },
+  ];
+
   it('rejects unauthenticated requests with 401', async () => {
+    unauthenticate();
     const res = await listGoals(getReq('http://localhost/api/goals'));
     expect(res.status).toBe(401);
+    expect(getAllGoals).not.toHaveBeenCalled();
   });
 
-  it('returns a paginated list when authenticated', async () => {
-    const res = await listGoals(getReq('http://localhost/api/goals', AUTHED));
+  it('returns the signed-in owner\'s goals from the contract', async () => {
+    vi.mocked(getAllGoals).mockResolvedValueOnce(GOALS);
+
+    const res = await listGoals(getReq('http://localhost/api/goals'));
     expect(res.status).toBe(200);
     const body = await res.json();
-    // pagination shape: a data array plus pagination metadata
-    expect(Array.isArray(body.data)).toBe(true);
+    expect(getAllGoals).toHaveBeenCalledWith(PK);
+    expect(body.data).toEqual(GOALS);
+    expect(body.hasMore).toBe(false);
+  });
+
+  it('returns an empty list when the owner has no goals', async () => {
+    const res = await listGoals(getReq('http://localhost/api/goals'));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(getAllGoals).toHaveBeenCalledWith(PK);
+    expect(body).toEqual({ data: [], hasMore: false });
+  });
+
+  it('paginates goals with limit and cursor', async () => {
+    vi.mocked(getAllGoals).mockResolvedValue(GOALS);
+
+    const firstRes = await listGoals(
+      getReq('http://localhost/api/goals?limit=2'),
+    );
+    expect(firstRes.status).toBe(200);
+    const firstBody = await firstRes.json();
+    expect(firstBody.data.map((g: SavingsGoal) => g.id)).toEqual(['goal-1', 'goal-2']);
+    expect(firstBody.hasMore).toBe(true);
+    expect(firstBody.nextCursor).toBe('goal-2');
+
+    const secondRes = await listGoals(
+      getReq('http://localhost/api/goals?limit=2&cursor=goal-2'),
+    );
+    expect(secondRes.status).toBe(200);
+    const secondBody = await secondRes.json();
+    expect(secondBody.data.map((g: SavingsGoal) => g.id)).toEqual(['goal-3']);
+    expect(secondBody.hasMore).toBe(false);
+  });
+
+  it('returns a retryable 503 when the contract read fails', async () => {
+    vi.mocked(getAllGoals).mockRejectedValueOnce(
+      new ContractReadError('contract-id', 'getAllGoals', new Error('RPC down')),
+    );
+
+    const res = await listGoals(getReq('http://localhost/api/goals'));
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.error).toBeTruthy();
+    expect(body.retryable).toBe(true);
+  });
+
+  it('returns each caller their own goals', async () => {
+    const otherPk = 'G' + 'B'.repeat(55);
+    const otherGoal: SavingsGoal = {
+      id: 'goal-9', name: 'Other Goal', targetAmount: 500, currentAmount: 10, targetDate: 1735689600, locked: false,
+    };
+    vi.mocked(getAllGoals).mockImplementation(async (owner: string) =>
+      owner === PK ? [GOALS[0]] : [otherGoal],
+    );
+
+    const firstRes = await listGoals(getReq('http://localhost/api/goals'));
+    const firstBody = await firstRes.json();
+    expect(firstBody.data).toEqual([GOALS[0]]);
+
+    authenticate();
+    sessionState.address = otherPk;
+    const secondRes = await listGoals(getReq('http://localhost/api/goals'));
+    const secondBody = await secondRes.json();
+    expect(secondBody.data).toEqual([otherGoal]);
+
+    expect(getAllGoals).toHaveBeenNthCalledWith(1, PK);
+    expect(getAllGoals).toHaveBeenNthCalledWith(2, otherPk);
   });
 });
 
@@ -196,6 +322,7 @@ describe('GET /api/goals (list)', () => {
 // ===========================================================================
 describe('POST /api/goals/[id]/add', () => {
   it('rejects unauthenticated requests with 401', async () => {
+    unauthenticate();
     const res = await addToGoal(
       postReq('http://localhost/api/goals/1/add', { amount: 100 }),
       ctx('1'),
@@ -206,9 +333,19 @@ describe('POST /api/goals/[id]/add', () => {
     expect(buildAddToGoalTx).not.toHaveBeenCalled();
   });
 
+  it('rejects spoofed x-user header with 401', async () => {
+    unauthenticate();
+    const res = await addToGoal(
+      postReq('http://localhost/api/goals/1/add', { amount: 100 }, { 'x-user': PK }),
+      ctx('1'),
+    );
+    expect(res.status).toBe(401);
+    expect(buildAddToGoalTx).not.toHaveBeenCalled();
+  });
+
   it('builds the add transaction when authenticated + valid', async () => {
     const res = await addToGoal(
-      postReq('http://localhost/api/goals/1/add', { amount: 100 }, AUTHED),
+      postReq('http://localhost/api/goals/1/add', { amount: 100 }),
       ctx('1'),
     );
     expect(res.status).toBe(200);
@@ -219,7 +356,7 @@ describe('POST /api/goals/[id]/add', () => {
 
   it('rejects an empty goal id with 400', async () => {
     const res = await addToGoal(
-      postReq('http://localhost/api/goals//add', { amount: 100 }, AUTHED),
+      postReq('http://localhost/api/goals//add', { amount: 100 }),
       ctx(''),
     );
     expect(res.status).toBe(400);
@@ -230,7 +367,7 @@ describe('POST /api/goals/[id]/add', () => {
 
   it('rejects a missing amount with 400', async () => {
     const res = await addToGoal(
-      postReq('http://localhost/api/goals/1/add', {}, AUTHED),
+      postReq('http://localhost/api/goals/1/add', {}),
       ctx('1'),
     );
     expect(res.status).toBe(400);
@@ -240,7 +377,7 @@ describe('POST /api/goals/[id]/add', () => {
 
   it('rejects a non-positive amount with 400', async () => {
     const res = await addToGoal(
-      postReq('http://localhost/api/goals/1/add', { amount: 0 }, AUTHED),
+      postReq('http://localhost/api/goals/1/add', { amount: 0 }),
       ctx('1'),
     );
     expect(res.status).toBe(400);
@@ -255,7 +392,7 @@ describe('POST /api/goals/[id]/add', () => {
       new Error('goal already completed'),
     );
     const res = await addToGoal(
-      postReq('http://localhost/api/goals/1/add', { amount: 100 }, AUTHED),
+      postReq('http://localhost/api/goals/1/add', { amount: 100 }),
       ctx('1'),
     );
     expect(res.status).toBe(500);
@@ -271,6 +408,7 @@ describe('POST /api/goals/[id]/add', () => {
 // ===========================================================================
 describe('POST /api/goals/[id]/withdraw', () => {
   it('rejects unauthenticated requests with 401', async () => {
+    unauthenticate();
     const res = await withdrawFromGoal(
       postReq('http://localhost/api/goals/1/withdraw', { amount: 50 }),
       ctx('1'),
@@ -283,7 +421,7 @@ describe('POST /api/goals/[id]/withdraw', () => {
 
   it('builds the withdraw transaction when authenticated + valid', async () => {
     const res = await withdrawFromGoal(
-      postReq('http://localhost/api/goals/1/withdraw', { amount: 50 }, AUTHED),
+      postReq('http://localhost/api/goals/1/withdraw', { amount: 50 }),
       ctx('1'),
     );
     expect(res.status).toBe(200);
@@ -294,7 +432,7 @@ describe('POST /api/goals/[id]/withdraw', () => {
 
   it('rejects a non-positive amount with 400', async () => {
     const res = await withdrawFromGoal(
-      postReq('http://localhost/api/goals/1/withdraw', { amount: -10 }, AUTHED),
+      postReq('http://localhost/api/goals/1/withdraw', { amount: -10 }),
       ctx('1'),
     );
     expect(res.status).toBe(400);
@@ -308,7 +446,7 @@ describe('POST /api/goals/[id]/withdraw', () => {
       new Error('goal is locked'),
     );
     const res = await withdrawFromGoal(
-      postReq('http://localhost/api/goals/1/withdraw', { amount: 50 }, AUTHED),
+      postReq('http://localhost/api/goals/1/withdraw', { amount: 50 }),
       ctx('1'),
     );
     expect(res.status).toBe(500);
@@ -323,7 +461,7 @@ describe('POST /api/goals/[id]/withdraw', () => {
       new Error('insufficient goal balance'),
     );
     const res = await withdrawFromGoal(
-      postReq('http://localhost/api/goals/1/withdraw', { amount: 999999 }, AUTHED),
+      postReq('http://localhost/api/goals/1/withdraw', { amount: 999999 }),
       ctx('1'),
     );
     expect(res.status).toBe(500);
@@ -337,6 +475,7 @@ describe('POST /api/goals/[id]/withdraw', () => {
 // ===========================================================================
 describe('POST /api/goals/[id]/lock', () => {
   it('rejects unauthenticated requests with 401', async () => {
+    unauthenticate();
     const res = await lockGoal(
       postReq('http://localhost/api/goals/1/lock'),
       ctx('1'),
@@ -349,7 +488,7 @@ describe('POST /api/goals/[id]/lock', () => {
 
   it('builds the lock transaction when authenticated', async () => {
     const res = await lockGoal(
-      postReq('http://localhost/api/goals/1/lock', undefined, AUTHED),
+      postReq('http://localhost/api/goals/1/lock'),
       ctx('1'),
     );
     expect(res.status).toBe(200);
@@ -360,7 +499,7 @@ describe('POST /api/goals/[id]/lock', () => {
 
   it('rejects an empty goal id with 400', async () => {
     const res = await lockGoal(
-      postReq('http://localhost/api/goals//lock', undefined, AUTHED),
+      postReq('http://localhost/api/goals//lock'),
       ctx('   '),
     );
     expect(res.status).toBe(400);
@@ -375,6 +514,7 @@ describe('POST /api/goals/[id]/lock', () => {
 // ===========================================================================
 describe('POST /api/goals/[id]/unlock', () => {
   it('rejects unauthenticated requests with 401', async () => {
+    unauthenticate();
     const res = await unlockGoal(
       postReq('http://localhost/api/goals/1/unlock'),
       ctx('1'),
@@ -387,7 +527,7 @@ describe('POST /api/goals/[id]/unlock', () => {
 
   it('builds the unlock transaction when authenticated', async () => {
     const res = await unlockGoal(
-      postReq('http://localhost/api/goals/1/unlock', undefined, AUTHED),
+      postReq('http://localhost/api/goals/1/unlock'),
       ctx('1'),
     );
     expect(res.status).toBe(200);
@@ -399,13 +539,13 @@ describe('POST /api/goals/[id]/unlock', () => {
   // Valid transition sequence: unlock, then a withdraw is permitted again.
   it('allows withdraw after a goal is unlocked (valid transition)', async () => {
     const unlockRes = await unlockGoal(
-      postReq('http://localhost/api/goals/1/unlock', undefined, AUTHED),
+      postReq('http://localhost/api/goals/1/unlock'),
       ctx('1'),
     );
     expect(unlockRes.status).toBe(200);
 
     const withdrawRes = await withdrawFromGoal(
-      postReq('http://localhost/api/goals/1/withdraw', { amount: 50 }, AUTHED),
+      postReq('http://localhost/api/goals/1/withdraw', { amount: 50 }),
       ctx('1'),
     );
     expect(withdrawRes.status).toBe(200);
@@ -415,10 +555,11 @@ describe('POST /api/goals/[id]/unlock', () => {
 });
 
 // ===========================================================================
-// Completed — GET /api/goals/[id]/completed  (x-public-key header auth)
+// Completed — GET /api/goals/[id]/completed  (sealed session auth)
 // ===========================================================================
 describe('GET /api/goals/[id]/completed', () => {
-  it('rejects requests without the x-public-key header with 401', async () => {
+  it('rejects unauthenticated requests with 401', async () => {
+    unauthenticate();
     const res = await goalCompleted(
       getReq('http://localhost/api/goals/1/completed'),
       ctx('1'),
@@ -429,10 +570,23 @@ describe('GET /api/goals/[id]/completed', () => {
     expect(getGoal).not.toHaveBeenCalled();
   });
 
+  it('rejects spoofed x-user and x-public-key headers with 401', async () => {
+    unauthenticate();
+    const res = await goalCompleted(
+      getReq('http://localhost/api/goals/1/completed', {
+        'x-user': PK,
+        'x-public-key': PK,
+      }),
+      ctx('1'),
+    );
+    expect(res.status).toBe(401);
+    expect(getGoal).not.toHaveBeenCalled();
+  });
+
   it('returns 404 when the goal does not exist', async () => {
     vi.mocked(getGoal).mockResolvedValueOnce(null);
     const res = await goalCompleted(
-      getReq('http://localhost/api/goals/missing/completed', { 'x-public-key': PK }),
+      getReq('http://localhost/api/goals/missing/completed'),
       ctx('missing'),
     );
     expect(res.status).toBe(404);
@@ -452,7 +606,7 @@ describe('GET /api/goals/[id]/completed', () => {
     vi.mocked(isGoalCompleted).mockResolvedValueOnce(true);
 
     const res = await goalCompleted(
-      getReq('http://localhost/api/goals/1/completed', { 'x-public-key': PK }),
+      getReq('http://localhost/api/goals/1/completed'),
       ctx('1'),
     );
     expect(res.status).toBe(200);
@@ -472,7 +626,7 @@ describe('GET /api/goals/[id]/completed', () => {
     vi.mocked(isGoalCompleted).mockResolvedValueOnce(false);
 
     const res = await goalCompleted(
-      getReq('http://localhost/api/goals/2/completed', { 'x-public-key': PK }),
+      getReq('http://localhost/api/goals/2/completed'),
       ctx('2'),
     );
     expect(res.status).toBe(200);

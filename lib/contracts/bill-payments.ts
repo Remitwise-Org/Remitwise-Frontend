@@ -189,29 +189,144 @@ export function nextDueDateFromNow(
   return new Date(next).toISOString();
 }
 
-function getMockBills(owner: string): Bill[] {
-  validatePublicKey(owner, "invalid-owner");
-  const now = Date.now();
-  return [
-    {
-      id: "bill-1",
-      owner,
-      name: "Electric Bill",
-      amount: 50,
-      dueDate: new Date(now + 7 * 86400000).toISOString(),
-      recurring: true,
-      status: "unpaid",
-    },
-    {
-      id: "bill-2",
-      owner,
-      name: "Internet Bill",
-      amount: 80,
-      dueDate: new Date(now - 3 * 86400000).toISOString(),
-      recurring: true,
-      status: "paid",
-    },
-  ];
+function getBillPaymentsContractId(): string | null {
+  try {
+    return resolveContractId("BILL_PAYMENTS");
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.startsWith("Missing contract ID for BILL_PAYMENTS")
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function simulateBillRead(
+  method: string,
+  args: ReturnType<typeof nativeToScVal>[],
+): Promise<unknown | null> {
+  const contractId = getBillPaymentsContractId();
+  if (!contractId) return null;
+
+  const { getServer, getNetworkPassphrase } = await import("@/lib/soroban/client");
+  const source = StrKey.encodeEd25519PublicKey(Buffer.alloc(32));
+  const tx = new TransactionBuilder(new Account(source, "0"), {
+    fee: BASE_FEE,
+    networkPassphrase: getNetworkPassphrase(),
+  })
+    .addOperation(new Contract(contractId).call(method, ...args))
+    .setTimeout(30)
+    .build();
+
+  const simulation = await getServer().simulateTransaction(tx);
+  if ("error" in simulation) {
+    throw new Error(`Bill contract read failed for ${method}: ${simulation.error}`);
+  }
+
+  const retval = simulation.result?.retval;
+  if (!retval) {
+    throw new Error(`Bill contract read returned no value for ${method}`);
+  }
+  const native = scValToNative(retval);
+  return native == null ? null : native;
+}
+
+function decodeBill(
+  native: unknown,
+  defaultStatus?: Bill["status"],
+): Bill {
+  if (!native || typeof native !== "object" || Array.isArray(native)) {
+    throw new Error("Malformed bill returned by contract");
+  }
+
+  const row = native instanceof Map
+    ? Object.fromEntries(native) as Record<string, unknown>
+    : native as Record<string, unknown>;
+  const id = row.id;
+  const owner = row.owner;
+  const name = row.name;
+  const rawAmount = row.amount;
+  const dueTimestamp = row.due_date ?? row.dueDate;
+  const recurring = row.recurring;
+  const rawStatus = row.status;
+
+  if (
+    (typeof id !== "string" && typeof id !== "number" && typeof id !== "bigint") ||
+    String(id).length === 0 ||
+    typeof owner !== "string" ||
+    !StrKey.isValidEd25519PublicKey(owner) ||
+    typeof name !== "string" ||
+    name.length === 0 ||
+    typeof recurring !== "boolean"
+  ) {
+    throw new Error("Malformed bill returned by contract");
+  }
+
+  let amountStroops: bigint;
+  try {
+    if (
+      (typeof rawAmount !== "bigint" && typeof rawAmount !== "number" && typeof rawAmount !== "string") ||
+      (typeof rawAmount === "number" && !Number.isInteger(rawAmount))
+    ) {
+      throw new Error();
+    }
+    amountStroops = BigInt(rawAmount);
+  } catch {
+    throw new Error("Malformed bill amount returned by contract");
+  }
+
+  if (amountStroops < 0n) {
+    throw new Error("Malformed bill amount returned by contract");
+  }
+
+  let dueSeconds: number;
+  try {
+    if (
+      (typeof dueTimestamp !== "bigint" && typeof dueTimestamp !== "number" && typeof dueTimestamp !== "string") ||
+      (typeof dueTimestamp === "number" && !Number.isInteger(dueTimestamp))
+    ) {
+      throw new Error();
+    }
+    dueSeconds = Number(dueTimestamp);
+    if (!Number.isSafeInteger(dueSeconds)) throw new Error();
+  } catch {
+    throw new Error("Malformed bill due date returned by contract");
+  }
+
+  const dueDate = new Date(dueSeconds * 1000);
+  if (Number.isNaN(dueDate.getTime())) {
+    throw new Error("Malformed bill due date returned by contract");
+  }
+
+  const status =
+    typeof rawStatus === "string" ? rawStatus.toLowerCase() : defaultStatus;
+  if (
+    status !== "paid" &&
+    status !== "unpaid" &&
+    status !== "cancelled" &&
+    status !== "overdue" &&
+    status !== "urgent" &&
+    status !== "upcoming"
+  ) {
+    throw new Error("Malformed bill status returned by contract");
+  }
+
+  const amount = Number(amountStroops) / 10_000_000;
+  if (!Number.isFinite(amount)) {
+    throw new Error("Malformed bill amount returned by contract");
+  }
+
+  return {
+    id: String(id),
+    owner,
+    name,
+    amount,
+    dueDate: dueDate.toISOString(),
+    recurring,
+    status,
+  };
 }
 
 // ─────────────────────────────────────────────
@@ -306,28 +421,73 @@ export async function buildCancelBillTx(
 }
 
 export async function getAllBills(owner: string): Promise<Bill[]> {
-  return cachedContractCall(
+  validatePublicKey(owner, "invalid-owner");
+  const result = await cachedContractCallWithStale(
     CONTRACT_IDS.BILL_PAYMENTS,
     "getAllBills",
     { owner },
     CACHE_TTL.getBills,
-    async () => getMockBills(owner)
+    300,
+    async () => {
+      const native = await simulateBillRead("get_all_bills", [
+        nativeToScVal(Address.fromString(owner), { type: "address" }),
+      ]);
+      if (native === null) return [];
+      if (!Array.isArray(native)) {
+        throw new Error("Malformed bill list returned by contract");
+      }
+      return native.map((bill) => decodeBill(bill));
+    },
   );
+  return result.data;
 }
 
 export async function getBill(id: string, owner: string): Promise<Bill> {
   if (!id) {
     throw new Error("invalid-billId");
   }
-  const bill = getMockBills(owner).find((item) => item.id === id);
-  if (!bill) {
+  validatePublicKey(owner, "invalid-owner");
+  const result = await cachedContractCallWithStale(
+    CONTRACT_IDS.BILL_PAYMENTS,
+    "getBill",
+    { id, owner },
+    CACHE_TTL.getBills,
+    300,
+    async () => {
+      const native = await simulateBillRead("get_bill", [
+        nativeToScVal(Address.fromString(owner), { type: "address" }),
+        nativeToScVal(id, { type: "string" }),
+      ]);
+      if (native === null) return { notFound: true as const };
+      return { bill: decodeBill(native) };
+    },
+  );
+  if ("notFound" in result.data) {
     throw new Error("not-found");
   }
-  return bill;
+  return result.data.bill;
 }
 
 export async function getUnpaidBills(owner: string): Promise<Bill[]> {
-  return (await getAllBills(owner)).filter((bill) => bill.status !== "paid");
+  validatePublicKey(owner, "invalid-owner");
+  const result = await cachedContractCallWithStale(
+    CONTRACT_IDS.BILL_PAYMENTS,
+    "getUnpaidBills",
+    { owner },
+    CACHE_TTL.getBills,
+    300,
+    async () => {
+      const native = await simulateBillRead("get_unpaid_bills", [
+        nativeToScVal(Address.fromString(owner), { type: "address" }),
+      ]);
+      if (native === null) return [];
+      if (!Array.isArray(native)) {
+        throw new Error("Malformed unpaid bill list returned by contract");
+      }
+      return native.map((bill) => decodeBill(bill, "unpaid"));
+    },
+  );
+  return result.data;
 }
 
 /**

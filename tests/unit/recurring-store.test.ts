@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { computeNextRunAt } from '@/lib/remittance/recurring-frequency';
+import { InMemoryRecurringRemittanceStore } from '@/lib/remittance/recurring-store';
+import { toStroops } from '@/lib/utils/i128';
+import { Keypair } from '@stellar/stellar-sdk';
 
 describe('Recurring Remittance Frequency Computation', () => {
   it('should compute weekly nextRunAt correctly', () => {
@@ -55,5 +58,42 @@ describe('Recurring Remittance Frequency Computation', () => {
     expect(monthly.getHours()).toBe(14);
     expect(monthly.getMinutes()).toBe(30);
     expect(monthly.getSeconds()).toBe(45);
+  });
+});
+
+describe('InMemoryRecurringRemittanceStore', () => {
+  it.each([
+    ['weekly', 7],
+    ['biweekly', 14],
+  ] as const)('creates a %s schedule with the expected nextRunAt', async (frequency, days) => {
+    const store = new InMemoryRecurringRemittanceStore();
+    const schedule = await store.create({
+      userAddress: Keypair.random().publicKey(),
+      recipientAddress: Keypair.random().publicKey(),
+      amount: 12.34,
+      currency: 'USDC',
+      frequency,
+    });
+
+    expect(schedule.nextRunAt.getTime()).toBe(
+      schedule.createdAt.getTime() + days * 24 * 60 * 60 * 1000,
+    );
+    expect(schedule.amountStroops).toBe(toStroops('12.34'));
+  });
+
+  it('creates a monthly schedule with the expected nextRunAt', async () => {
+    const store = new InMemoryRecurringRemittanceStore();
+    const schedule = await store.create({
+      userAddress: Keypair.random().publicKey(),
+      recipientAddress: Keypair.random().publicKey(),
+      amount: 12.34,
+      currency: 'USDC',
+      frequency: 'monthly',
+    });
+    const expected = new Date(schedule.createdAt);
+    expected.setUTCMonth(expected.getUTCMonth() + 1);
+
+    expect(schedule.nextRunAt.getTime()).toBe(expected.getTime());
+    expect(schedule.amountStroops).toBe(toStroops('12.34'));
   });
 });

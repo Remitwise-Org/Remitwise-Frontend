@@ -2,7 +2,7 @@
   "errors": {
     "missing_signature": "Missing signature",
     "invalid_signature": "Invalid signature",
-    "unauthorized_missing_header": "Unauthorized: missing or invalid x-user header",
+    "unauthorized_missing_header": "Unauthorized: missing or invalid session",
     "unauthorized": "Session expired. Please log in again.",
     "invalid_name": "Invalid name",
     "invalid_coverage_type": "Invalid coverageType",

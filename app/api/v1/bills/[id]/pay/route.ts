@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server'
 import { getTranslator } from '../../../../../../lib/i18n'
 import { buildPayBillTx } from '../../../../../../lib/contracts/bill-payments'
 import { StrKey } from '@stellar/stellar-sdk'
+import { requireAuth } from '@/lib/session'
 import { ApiRouteError, withApiErrorHandler } from '@/lib/api/error-handler'
 
 export const POST = withApiErrorHandler(async function POST(
@@ -12,8 +13,13 @@ export const POST = withApiErrorHandler(async function POST(
 ) {
   const t = getTranslator(req);
 
-  const caller = req.headers.get('x-user')
-  if (!caller || !StrKey.isValidEd25519PublicKey(caller)) {
+  let caller: string;
+  try {
+    ({ address: caller } = await requireAuth())
+  } catch {
+    throw new ApiRouteError(401, 'UNAUTHORIZED', t('errors.unauthorized_missing_header') || 'Unauthorized')
+  }
+  if (!StrKey.isValidEd25519PublicKey(caller)) {
     throw new ApiRouteError(401, 'UNAUTHORIZED', t('errors.unauthorized_missing_header') || 'Unauthorized')
   }
 

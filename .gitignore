@@ -40,6 +40,10 @@ yarn-error.log*
 # vercel
 .vercel
 
+# IDE and Rust build state
+.vs/
+meridian-api/target/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

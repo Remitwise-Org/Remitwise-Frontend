@@ -152,4 +152,62 @@ describe('PolicyService', () => {
       expect(limits.maxMonthlyCount).toBe(10);
     });
   });
+
+  describe('environment configuration', () => {
+    const originalEnv = { ...process.env };
+
+    beforeEach(() => {
+      delete process.env.EMERGENCY_ENABLED;
+      delete process.env.EMERGENCY_MAX_PER_TRANSFER_STROOPS;
+      delete process.env.EMERGENCY_MAX_DAILY_STROOPS;
+      delete process.env.EMERGENCY_MAX_MONTHLY_COUNT;
+    });
+
+    it('loads custom limits from environment variables', async () => {
+      process.env.EMERGENCY_MAX_PER_TRANSFER_STROOPS = '2000000000';
+      process.env.EMERGENCY_MAX_DAILY_STROOPS = '6000000000';
+      process.env.EMERGENCY_MAX_MONTHLY_COUNT = '3';
+
+      await policyService.reloadConfig();
+      const limits = await policyService.getEmergencyLimits('test-user');
+
+      expect(limits.maxAmountPerTransfer).toBe('2000000000');
+      expect(limits.maxDailyAmount).toBe('6000000000');
+      expect(limits.maxMonthlyCount).toBe(3);
+
+      Object.assign(process.env, originalEnv);
+    });
+
+    it('rejects transfers when EMERGENCY_ENABLED=false', async () => {
+      process.env.EMERGENCY_ENABLED = 'false';
+      await policyService.reloadConfig();
+
+      const result = await policyService.validateEmergencyTransfer({
+        userId: 'test-user',
+        amount: '1000',
+        assetCode: 'XLM',
+      });
+
+      expect(result.valid).toBe(false);
+      expect(result.errors).toContain('Emergency transfer feature is currently disabled');
+
+      Object.assign(process.env, originalEnv);
+    });
+
+    it('falls back to safe defaults when env vars are invalid', async () => {
+      process.env.EMERGENCY_ENABLED = 'not-a-bool';
+      process.env.EMERGENCY_MAX_PER_TRANSFER_STROOPS = 'abc';
+      process.env.EMERGENCY_MAX_DAILY_STROOPS = '-500';
+      process.env.EMERGENCY_MAX_MONTHLY_COUNT = '3.5';
+
+      await policyService.reloadConfig();
+      const limits = await policyService.getEmergencyLimits('test-user');
+
+      expect(limits.maxAmountPerTransfer).toBe('10000000000');
+      expect(limits.maxDailyAmount).toBe('50000000000');
+      expect(limits.maxMonthlyCount).toBe(10);
+
+      Object.assign(process.env, originalEnv);
+    });
+  });
 });

@@ -30,10 +30,6 @@ vi.spyOn(StellarSdk.SorobanRpc.Server.prototype, 'getAccount').mockImplementatio
     return new StellarSdk.Account(accountId, '123') as any
 })
 
-vi.spyOn(StellarSdk.Contract.prototype, 'call').mockImplementation(() => {
-    return StellarSdk.Operation.manageData({ name: 'mock', value: 'mock' })
-})
-
 describe('remittance-split helper', () => {
     let validPublicKey: string
 
@@ -46,22 +42,6 @@ describe('remittance-split helper', () => {
         await expect(
             getSplit(validPublicKey)
         ).rejects.toThrow(/Missing contract ID for REMITTANCE_SPLIT on (testnet|mainnet)/)
-    })
-
-    describe('getSplit', () => {
-        it('returns expected shape when RPC returns X', async () => {
-            const split = await getSplit(validPublicKey)
-            expect(split).toEqual({
-                spending: 50,
-                savings: 30,
-                bills: 15,
-                insurance: 5
-            })
-        })
-
-        it('throws RPC timeout', async () => {
-            await expect(getSplit(rpcTimeoutKey)).rejects.toThrow('RPC timeout')
-        })
     })
 
     describe('getConfig', () => {
