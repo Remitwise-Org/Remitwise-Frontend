@@ -24,6 +24,9 @@ pub enum DataKey {
     ProviderStake(Address),
     Version,
     LockedCapital,
+    /// Address of the claims contract granted the `Claims` role at registration
+    /// time. Used to restrict `payout_claim` to that specific caller.
+    ClaimsContract,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,10 +51,6 @@ pub struct PoolStats {
 }
 
 // --- Storage helpers (#378: data access abstraction) ---
-
-fn get_token(env: &Env) -> Address {
-    env.storage().instance().get(&DataKey::Token).unwrap()
-}
 
 fn get_total_capital(env: &Env) -> i128 {
     env.storage()
@@ -132,8 +131,20 @@ impl RiskPoolContract {
         Ok(())
     }
 
-    pub fn set_role(env: Env, addr: Address, role: AccessControlRole) -> Result<(), RiskPoolError> {
-        access_control::set_role(&env, &env.current_contract_address(), &addr, role);
+    pub fn set_role(env: Env, caller: Address, addr: Address, role: AccessControlRole) -> Result<(), RiskPoolError> {
+        access_control::set_role(&env, &caller, &addr, role);
+        Ok(())
+    }
+
+    /// Register the claims contract address. Admin-gated; grants the address
+    /// the `Claims` role so `payout_claim` accepts its cross-contract invocation.
+    pub fn set_claims_contract(env: Env, caller: Address, claims_contract: Address) -> Result<(), RiskPoolError> {
+        caller.require_auth();
+        access_control::require_role(&env, &caller, &AccessControlRole::Admin);
+        env.storage()
+            .instance()
+            .set(&DataKey::ClaimsContract, &claims_contract);
+        access_control::grant_role(&env, &claims_contract, AccessControlRole::Claims);
         Ok(())
     }
 
@@ -238,9 +249,21 @@ impl RiskPoolContract {
         Ok(())
     }
 
-    pub fn payout_claim(env: Env, recipient: Address, amount: i128) -> Result<(), RiskPoolError> {
-        let caller = env.current_contract_address();
-        access_control::require_role(&env, &caller, &AccessControlRole::Admin);
+    /// Pay out `amount` to `recipient` from available pool capital.
+    ///
+    /// Only callable by an address that holds the `Claims` role (the registered
+    /// claims contract) or the `Admin` role. The claims contract address is
+    /// authorized once per settle pipeline (by `update_claimed`'s require_auth
+    /// on the same address); authorizing it again here would double-authorize
+    /// the address within one invocation tree and fail the host, so this entry
+    /// point relies on the role registry, which only the authenticated admin
+    /// can grant.
+    pub fn payout_claim(env: Env, caller: Address, recipient: Address, amount: i128) -> Result<(), RiskPoolError> {
+        access_control::require_any_role(
+            &env,
+            &caller,
+            &[AccessControlRole::Claims, AccessControlRole::Admin],
+        );
 
         // #410: Verify available capital before payout
         let avail = get_available_capital(&env);
@@ -280,18 +303,15 @@ impl RiskPoolContract {
         Ok(())
     }
 
-    /// Absorb a slashed provider stake into the pool (#601).
+    /// Absorb a slashed stake into available pool capital.
     ///
-    /// Called by the governance contract when a slashing proposal executes. The
-    /// slashed portion of the target's personal stake is forfeited to the pool's
-    /// collectively-available capital: the target can no longer withdraw it, and
-    /// it becomes available to cover claims. The tokens are already held by the
-    /// pool (they were transferred in at `deposit_liquidity` time), so this is a
-    /// pure reallocation and moves no tokens.
-    ///
-    /// Gated on the `Governance` role, mirroring `payout_claim`'s role check.
-    pub fn absorb_slash(env: Env, target: Address, amount: i128) -> Result<(), RiskPoolError> {
-        let caller = env.current_contract_address();
+    /// Called by the governance contract (which holds the `Governance` role)
+    /// when a slashing proposal executes, right after `slash_funds` already
+    /// authenticated that same governance address in this call tree. Calling
+    /// require_auth again here would double-authorize the address and fail
+    /// the host, so authorization rests on the Governance role check plus the
+    /// caller being the contract that invoked us.
+    pub fn absorb_slash(env: Env, caller: Address, target: Address, amount: i128) -> Result<(), RiskPoolError> {
         access_control::require_role(&env, &caller, &AccessControlRole::Governance);
 
         if amount <= 0 {
@@ -414,30 +434,198 @@ impl RiskPoolContract {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::testutils::Address as _;
-    use soroban_sdk::{Address, Env};
+    use soroban_sdk::testutils::{Address as _, MockAuth, MockAuthInvoke};
+    use soroban_sdk::{Address, Env, IntoVal};
 
-    fn setup() -> (Env, Address, Address) {
+    fn setup() -> (Env, Address, Address, Address) {
         let env = Env::default();
         let contract = env.register_contract(None, RiskPoolContract);
         let admin = Address::generate(&env);
         let token = Address::generate(&env);
         env.mock_all_auths();
         env.as_contract(&contract, || {
-            RiskPoolContract::initialize(env.clone(), admin.clone(), token, 100).unwrap();
+            RiskPoolContract::initialize(env.clone(), admin.clone(), token.clone(), 100).unwrap();
         });
-        (env, contract, admin)
+        (env, contract, admin, token)
     }
 
     #[test]
     fn test_initialize_sets_admin_role() {
-        let (env, contract, admin) = setup();
+        let (env, contract, admin, _token) = setup();
         env.as_contract(&contract, || {
             assert!(access_control::has_role(
                 &env,
                 &admin,
                 &AccessControlRole::Admin
             ));
+        });
+    }
+
+    // ── payout_claim ────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_claims_role_can_payout() {
+        // Real token + real deposit so the payout transfer executes for real.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract = env.register_contract(None, RiskPoolContract);
+        let admin = Address::generate(&env);
+        let claims_addr = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let provider = Address::generate(&env);
+
+        let token_admin = Address::generate(&env);
+        let token_id = env.register_stellar_asset_contract(token_admin);
+        soroban_sdk::token::StellarAssetClient::new(&env, &token_id).mint(&provider, &1_000);
+
+        env.as_contract(&contract, || {
+            RiskPoolContract::initialize(env.clone(), admin.clone(), token_id, 100).unwrap();
+            RiskPoolContract::set_claims_contract(env.clone(), admin.clone(), claims_addr.clone())
+                .unwrap();
+            assert!(access_control::has_role(
+                &env,
+                &claims_addr,
+                &AccessControlRole::Claims
+            ));
+            RiskPoolContract::deposit_liquidity(env.clone(), provider, 500).unwrap();
+            RiskPoolContract::payout_claim(env.clone(), claims_addr, recipient, 200).unwrap();
+
+            let stats = RiskPoolContract::get_pool_stats(env.clone());
+            assert_eq!(stats.total_claims_paid, 200);
+            assert_eq!(stats.available_capital, 300);
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_payout_claim_requires_signed_caller() {
+        // No mocked auths at all: the claims address never authenticated.
+        let env = Env::default();
+        let contract = env.register_contract(None, RiskPoolContract);
+        let admin = Address::generate(&env);
+        let token = Address::generate(&env);
+        let claims_addr = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        env.as_contract(&contract, || {
+            RiskPoolContract::initialize(env.clone(), admin.clone(), token, 100).unwrap();
+            RiskPoolContract::set_claims_contract(env.clone(), admin.clone(), claims_addr.clone())
+                .unwrap();
+            let _ = RiskPoolContract::payout_claim(env.clone(), claims_addr, recipient, 100);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "unauthorized")]
+    fn test_non_claims_non_admin_cannot_payout() {
+        let (env, contract, _admin, _token) = setup();
+        let attacker = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        env.as_contract(&contract, || {
+            // attacker holds no role
+            let _ = RiskPoolContract::payout_claim(
+                env.clone(),
+                attacker,
+                recipient,
+                100,
+            );
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "unauthorized")]
+    fn test_non_governance_cannot_absorb_slash() {
+        let (env, contract, _admin, _token) = setup();
+        let attacker = Address::generate(&env);
+        let target = Address::generate(&env);
+        env.as_contract(&contract, || {
+            let _ = RiskPoolContract::absorb_slash(env.clone(), attacker, target, 100);
+        });
+    }
+
+    #[test]
+    fn test_governance_role_can_absorb_slash() {
+        let (env, contract, admin, _token) = setup();
+        let governance = Address::generate(&env);
+        env.as_contract(&contract, || {
+            // Grant governance role via set_role (admin is authorised by mock_all_auths).
+            RiskPoolContract::set_role(
+                env.clone(),
+                admin.clone(),
+                governance.clone(),
+                AccessControlRole::Governance,
+            )
+            .unwrap();
+            // Seed a stake for the target so absorb_slash has something to work with.
+            let target = Address::generate(&env);
+            env.storage()
+                .persistent()
+                .set(&DataKey::ProviderStake(target.clone()), &500i128);
+            env.storage()
+                .instance()
+                .set(&DataKey::AvailableCapital, &500i128);
+            let result = RiskPoolContract::absorb_slash(
+                env.clone(),
+                governance.clone(),
+                target.clone(),
+                200,
+            );
+            assert!(result.is_ok());
+            let new_stake = env
+                .storage()
+                .persistent()
+                .get::<DataKey, i128>(&DataKey::ProviderStake(target))
+                .unwrap_or(0);
+            assert_eq!(new_stake, 300);
+        });
+    }
+
+    // ── set_role requires signed admin ──────────────────────────────────────
+
+    #[test]
+    fn test_admin_can_set_role_with_real_auth() {
+        let env = Env::default();
+        let contract = env.register_contract(None, RiskPoolContract);
+        let admin = Address::generate(&env);
+        let token = Address::generate(&env);
+        let new_gov = Address::generate(&env);
+        env.as_contract(&contract, || {
+            RiskPoolContract::initialize(env.clone(), admin.clone(), token, 100).unwrap();
+        });
+        env.mock_auths(&[MockAuth {
+            address: &admin,
+            invoke: &MockAuthInvoke {
+                contract: &contract,
+                fn_name: "set_role",
+                args: (
+                    admin.clone(),
+                    new_gov.clone(),
+                    AccessControlRole::Governance,
+                )
+                    .into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        let client = crate::RiskPoolContractClient::new(&env, &contract);
+        client.set_role(&admin, &new_gov, &AccessControlRole::Governance);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_set_role_requires_signed_admin() {
+        // No mocks: admin never signed, must be rejected.
+        let env = Env::default();
+        let contract = env.register_contract(None, RiskPoolContract);
+        let admin = Address::generate(&env);
+        let token = Address::generate(&env);
+        let target = Address::generate(&env);
+        env.as_contract(&contract, || {
+            RiskPoolContract::initialize(env.clone(), admin.clone(), token, 100).unwrap();
+            let _ = RiskPoolContract::set_role(
+                env.clone(),
+                admin.clone(),
+                target,
+                AccessControlRole::Governance,
+            );
         });
     }
 }

@@ -9,9 +9,14 @@ publish = false
 
 [dependencies]
 soroban-sdk = { workspace = true, optional = true }
-ink = { workspace = true, optional = true }
-scale = { workspace = true, optional = true }
-scale-info = { workspace = true, optional = true }
+
+# NOTE: the optional ink/scale stack (`ink`, `scale`, `scale-info`) is resolved
+# by cargo even when its feature is disabled, and its `parity-scale-codec-derive`
+# pin requires `quote >= 1.0.40`, which conflicts with the `quote = 1.0.33` pin
+# required by `soroban-env-host 20.0.0`. The Soroban contracts never enable the
+# ink feature, so the ink stack is consumed only by the excluded `fractional`
+# crate, which carries its own manifest/lock. Keeping those deps out of this
+# manifest keeps the Soroban workspace resolvable.
 
 [dependencies.kani]
 version = "0.60"
@@ -25,13 +30,8 @@ optional = true
 
 [features]
 default = ["std", "soroban"]
-std = [
-    "ink?/std",
-    "scale?/std",
-    "scale-info?/std",
-]
+std = []
 soroban = ["dep:soroban-sdk"]
-ink = ["dep:ink", "dep:scale", "dep:scale-info"]
 verification = ["std", "soroban", "kani", "prusti-contracts"]
 
 [dev-dependencies]

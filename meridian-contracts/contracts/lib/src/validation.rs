@@ -8,9 +8,32 @@ use soroban_sdk::{Address, Env, String};
 #[cfg(feature = "soroban")]
 use crate::emit_validation_failed;
 
+/// Number of leading base32 payload characters a strkey-encoded address shows
+/// when its raw bytes are all zero (32 zero bytes encode as 52 'A's; the
+/// trailing characters are the checksum). Used to detect zero addresses
+/// without a public constructor for arbitrary address bytes in soroban-sdk
+/// 20.0.0 (`Address::from([0u8; 32])` does not exist there).
+const ZERO_STRKEY_PREFIX_LEN: usize = 52;
+
 #[cfg(feature = "soroban")]
 pub fn validate_address(address: &Address) -> Result<(), ValidationError> {
-    if address == &Address::from([0u8; 32]) {
+    // soroban-sdk 20.0.0 exposes no constructor for arbitrary address bytes
+    // (`Address::from([0u8; 32])` does not exist there), so detect the zero
+    // address from its strkey encoding: 32 zero bytes render as 52 leading
+    // base32 'A' characters after the one-byte type prefix ('G' for accounts,
+    // 'C' for contracts). Only the checksum characters that follow differ.
+    let strkey = address.to_string();
+    let total = strkey.len() as usize;
+    if total < 1 + ZERO_STRKEY_PREFIX_LEN {
+        return Ok(());
+    }
+    let mut buf = [0u8; 64];
+    let readable = total.min(buf.len());
+    strkey.copy_into_slice(&mut buf[..readable]);
+    let is_zero = buf[1..1 + ZERO_STRKEY_PREFIX_LEN]
+        .iter()
+        .all(|&b| b == b'A');
+    if is_zero {
         Err(ValidationError::ZeroAddress)
     } else {
         Ok(())

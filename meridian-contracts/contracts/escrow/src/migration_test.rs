@@ -134,6 +134,14 @@ mod migration_tests {
         // Create an escrow before migration
         let buyer = Address::generate(&env);
         let seller = Address::generate(&env);
+        let token = Address::generate(&env);
+
+        let params = crate::types::CreateEscrowParams {
+            participants: soroban_sdk::Vec::from_array(&env, [admin.clone()]),
+            required_signatures: 1,
+            release_time_lock: None,
+            nonce: 1,
+        };
 
         env.mock_all_auths();
         let escrow_id = env.as_contract(&contract_id, || {
@@ -143,10 +151,11 @@ mod migration_tests {
                 1000,
                 buyer.clone(),
                 seller.clone(),
-                soroban_sdk::Vec::from_array(&env, [admin.clone()]),
-                1,
-                None,
-                1,
+                buyer.clone(),
+                seller.clone(),
+                admin.clone(),
+                token,
+                params,
             )
             .unwrap()
         });

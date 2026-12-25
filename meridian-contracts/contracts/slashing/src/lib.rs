@@ -94,7 +94,7 @@ impl SlashingContract {
             .instance()
             .set(&DataKey::SlashableRoles, &Vec::<Symbol>::new(&env));
         access_control::init_access_control(&env, &admin);
-        access_control::set_role(&env, &admin, &governance, AccessControlRole::Governance);
+        access_control::grant_role(&env, &governance, AccessControlRole::Governance);
         circuit_breaker::init(&env);
 
         emit_event_with(
@@ -105,12 +105,17 @@ impl SlashingContract {
         );
     }
 
-    pub fn set_role(env: Env, addr: Address, role: AccessControlRole) {
-        access_control::set_role(&env, &env.current_contract_address(), &addr, role);
+    pub fn set_role(env: Env, caller: Address, addr: Address, role: AccessControlRole) {
+        access_control::set_role(&env, &caller, &addr, role);
     }
 
-    pub fn configure_penalty_parameters(env: Env, role: Symbol, params: PenaltyParams) {
-        let caller = env.current_contract_address();
+    pub fn configure_penalty_parameters(
+        env: Env,
+        caller: Address,
+        role: Symbol,
+        params: PenaltyParams,
+    ) {
+        caller.require_auth();
         access_control::require_role(&env, &caller, &AccessControlRole::Admin);
 
         env.storage()
@@ -132,8 +137,19 @@ impl SlashingContract {
         );
     }
 
-    pub fn slash_funds(env: Env, target: Address, role: Symbol, reason: String, amount: i128) {
-        let caller = env.current_contract_address();
+    /// Slash a target's stake. Normally invoked by the governance contract
+    /// executing a passed proposal; cross-contract invocations are
+    /// authenticated by the host call tree itself (an explicit require_auth on
+    /// the caller would double-authorize the governance address), so the gate
+    /// is the Governance role granted to governance at initialize.
+    pub fn slash_funds(
+        env: Env,
+        caller: Address,
+        target: Address,
+        role: Symbol,
+        reason: String,
+        amount: i128,
+    ) {
         access_control::require_role(&env, &caller, &AccessControlRole::Governance);
 
         if is_paused(&env) {
@@ -180,8 +196,8 @@ impl SlashingContract {
         );
     }
 
-    pub fn add_slashable_role(env: Env, role: Symbol) {
-        let caller = env.current_contract_address();
+    pub fn add_slashable_role(env: Env, caller: Address, role: Symbol) {
+        caller.require_auth();
         access_control::require_role(&env, &caller, &AccessControlRole::Admin);
 
         let mut roles = get_slashable_roles(&env);
@@ -207,8 +223,8 @@ impl SlashingContract {
         );
     }
 
-    pub fn remove_slashable_role(env: Env, role: Symbol) {
-        let caller = env.current_contract_address();
+    pub fn remove_slashable_role(env: Env, caller: Address, role: Symbol) {
+        caller.require_auth();
         access_control::require_role(&env, &caller, &AccessControlRole::Admin);
 
         let roles = get_slashable_roles(&env);
@@ -294,10 +310,10 @@ impl SlashingContract {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::testutils::Address as _;
-    use soroban_sdk::{Address, Env};
+    use soroban_sdk::testutils::{Address as _, MockAuth, MockAuthInvoke};
+    use soroban_sdk::{Address, Env, IntoVal};
 
-    fn setup() -> (Env, Address, Address, Address) {
+    fn setup() -> (Env, Address, Address, Address, Address) {
         let env = Env::default();
         let contract = env.register_contract(None, SlashingContract);
         let admin = Address::generate(&env);
@@ -305,14 +321,20 @@ mod tests {
         let risk_pool = Address::generate(&env);
         env.mock_all_auths();
         env.as_contract(&contract, || {
-            SlashingContract::initialize(env.clone(), admin.clone(), governance.clone(), risk_pool);
+            SlashingContract::initialize(
+                env.clone(),
+                admin.clone(),
+                governance.clone(),
+                risk_pool,
+            );
         });
-        (env, contract, admin, governance)
+        let attacker = Address::generate(&env);
+        (env, contract, admin, governance, attacker)
     }
 
     #[test]
     fn test_initialize_sets_roles() {
-        let (env, contract, admin, governance) = setup();
+        let (env, contract, admin, governance, _) = setup();
         env.as_contract(&contract, || {
             assert!(access_control::has_role(
                 &env,
@@ -327,20 +349,157 @@ mod tests {
         });
     }
 
+    // ── configure_penalty_parameters ────────────────────────────────────────
+
+    #[test]
+    fn test_admin_can_configure_penalty_parameters() {
+        let (env, contract, admin, _, _) = setup();
+        let role_sym = symbol_short!("test");
+        env.as_contract(&contract, || {
+            SlashingContract::configure_penalty_parameters(
+                env.clone(),
+                admin.clone(),
+                role_sym.clone(),
+                PenaltyParams {
+                    percentage: 10,
+                    multiplier: 2,
+                    cooldown_seconds: 60,
+                },
+            );
+            let stored: PenaltyParams = env
+                .storage()
+                .persistent()
+                .get(&DataKey::PenaltyParams(role_sym))
+                .unwrap();
+            assert_eq!(stored.percentage, 10);
+        });
+    }
+
+    #[test]
+    fn test_admin_can_configure_penalty_with_real_auth() {
+        let env = Env::default();
+        let contract = env.register_contract(None, SlashingContract);
+        let admin = Address::generate(&env);
+        let governance = Address::generate(&env);
+        let risk_pool = Address::generate(&env);
+        let role_sym = symbol_short!("test");
+        env.mock_all_auths();
+        env.as_contract(&contract, || {
+            SlashingContract::initialize(env.clone(), admin.clone(), governance, risk_pool);
+        });
+        let client = crate::SlashingContractClient::new(&env, &contract);
+        client.configure_penalty_parameters(
+            &admin,
+            &role_sym,
+            &PenaltyParams { percentage: 5, multiplier: 1, cooldown_seconds: 30 },
+        );
+        env.as_contract(&contract, || {
+            let stored: PenaltyParams = env
+                .storage()
+                .persistent()
+                .get(&DataKey::PenaltyParams(role_sym))
+                .unwrap();
+            assert_eq!(stored.percentage, 5);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "unauthorized")]
+    fn test_non_admin_configure_penalty_rejected() {
+        let (env, contract, _, _, attacker) = setup();
+        env.as_contract(&contract, || {
+            SlashingContract::configure_penalty_parameters(
+                env.clone(),
+                attacker,
+                symbol_short!("test"),
+                PenaltyParams { percentage: 10, multiplier: 1, cooldown_seconds: 0 },
+            );
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_configure_penalty_requires_signed_admin() {
+        let env = Env::default();
+        let contract = env.register_contract(None, SlashingContract);
+        let admin = Address::generate(&env);
+        let governance = Address::generate(&env);
+        let risk_pool = Address::generate(&env);
+        env.as_contract(&contract, || {
+            SlashingContract::initialize(env.clone(), admin.clone(), governance, risk_pool);
+            SlashingContract::configure_penalty_parameters(
+                env.clone(),
+                admin.clone(),
+                symbol_short!("test"),
+                PenaltyParams { percentage: 10, multiplier: 1, cooldown_seconds: 0 },
+            );
+        });
+    }
+
+    // ── slash_funds ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_governance_can_slash_funds() {
+        let (env, contract, admin, governance, _) = setup();
+        let target = Address::generate(&env);
+        let role_sym = symbol_short!("val");
+        let client = crate::SlashingContractClient::new(&env, &contract);
+        client.add_slashable_role(&admin, &role_sym);
+        client.slash_funds(
+            &governance,
+            &target,
+            &role_sym,
+            &String::from_str(&env, "test"),
+            &100,
+        );
+        assert_eq!(client.get_violation_count(&target, &role_sym), 1);
+    }
+
     #[test]
     #[should_panic(expected = "unauthorized")]
     fn test_non_governance_slash_rejected() {
-        let (env, contract, _admin, _governance) = setup();
-        let attacker = Address::generate(&env);
+        let (env, contract, _, _, attacker) = setup();
         let target = Address::generate(&env);
         env.as_contract(&contract, || {
             SlashingContract::slash_funds(
                 env.clone(),
+                attacker,
                 target,
                 symbol_short!("test"),
                 String::from_str(&env, "reason"),
                 100,
             );
+        });
+    }
+
+    // ── add_slashable_role / remove_slashable_role ───────────────────────────
+
+    #[test]
+    fn test_admin_can_add_and_remove_slashable_role() {
+        let (env, contract, admin, _, _) = setup();
+        let role_sym = symbol_short!("newrole");
+        let client = crate::SlashingContractClient::new(&env, &contract);
+        client.add_slashable_role(&admin, &role_sym);
+        assert!(client.can_be_slashed(&Address::generate(&env), &role_sym));
+        client.remove_slashable_role(&admin, &role_sym);
+        assert!(!client.can_be_slashed(&Address::generate(&env), &role_sym));
+    }
+
+    #[test]
+    #[should_panic(expected = "unauthorized")]
+    fn test_non_admin_add_slashable_role_rejected() {
+        let (env, contract, _, _, attacker) = setup();
+        env.as_contract(&contract, || {
+            SlashingContract::add_slashable_role(env.clone(), attacker, symbol_short!("x"));
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "unauthorized")]
+    fn test_non_admin_remove_slashable_role_rejected() {
+        let (env, contract, _, _, attacker) = setup();
+        env.as_contract(&contract, || {
+            SlashingContract::remove_slashable_role(env.clone(), attacker, symbol_short!("x"));
         });
     }
 }

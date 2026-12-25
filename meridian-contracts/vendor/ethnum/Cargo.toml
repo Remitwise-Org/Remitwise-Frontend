@@ -1,0 +1,35 @@
+# Vendored copy of ethnum used only to keep `soroban-env-common 20.0.0`
+# (which pins `ethnum = "=1.5.0"`) compiling on current rustc, where the
+# upstream 1.5.0 release breaks on `mem::transmute(())` into the resized
+# `core::num::TryFromIntError`. The source is ethnum 1.5.3, which contains
+# the upstream fix, re-versioned as 1.5.0 so the pinned requirement still
+# resolves. Drop this patch (and this directory) once the workspace moves to
+# a Soroban SDK that allows ethnum >= 1.5.3.
+
+[package]
+name = "ethnum"
+version = "1.5.0"
+edition = "2021"
+description = "256-bit integer implementation (vendored 1.5.0 with the 1.5.3 error-construction fix)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/nlordell/ethnum-rs"
+publish = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[features]
+llvm-intrinsics = ["ethnum-intrinsics"]
+macros = []
+
+[lib]
+name = "ethnum"
+path = "src/lib.rs"
+
+[dependencies]
+ethnum-intrinsics = { version = "=1.2.0", optional = true }
+serde = { version = "1", optional = true, default-features = false }
+
+# Opt out of the enclosing workspace's inheritance/resolver settings.
+[workspace]

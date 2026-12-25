@@ -366,8 +366,8 @@ impl PropertyBridge {
         circuit_breaker::emergency_pause(&env, &governance);
     }
 
-    pub fn set_role(env: Env, addr: Address, role: AccessControlRole) {
-        access_control::set_role(&env, &env.current_contract_address(), &addr, role);
+    pub fn set_role(env: Env, caller: Address, addr: Address, role: AccessControlRole) {
+        access_control::set_role(&env, &caller, &addr, role);
     }
 
     pub fn add_operator(env: Env, admin: Address, operator: Address) {

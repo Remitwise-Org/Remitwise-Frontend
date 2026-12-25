@@ -24,7 +24,8 @@ pub mod zk;
 
 #[cfg(feature = "soroban")]
 pub use access_control::{
-    has_role, init_access_control, require_role, revoke_role, set_role, AccessControlRole,
+    grant_role, has_role, init_access_control, require_any_role, require_role, revoke_role, set_role,
+    AccessControlRole,
 };
 pub use circuit_breaker::*;
 #[cfg(any(feature = "soroban", feature = "ink"))]
