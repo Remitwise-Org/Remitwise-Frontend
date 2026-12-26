@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { getTranslator } from '../../../../lib/i18n'
 import { buildCreatePolicyTx } from '../../../../lib/contracts/insurance'
 import { getActivePolicies } from '../../../../lib/contracts/insurance-cached'
+import { coverageTypeSchema } from '@/lib/validation/insurance'
 import { StrKey } from '@stellar/stellar-sdk'
 import { requireAuth } from '@/lib/session'
 import { ApiRouteError, withApiErrorHandler } from '@/lib/api/error-handler'
@@ -67,7 +68,8 @@ export const POST = withApiErrorHandler(async function POST(req: NextRequest) {
   if (!name || typeof name !== 'string') {
     throw new ApiRouteError(400, 'VALIDATION_ERROR', t('errors.invalid_name') || 'Invalid name')
   }
-  if (!coverageType || typeof coverageType !== 'string') {
+  const parsedCoverageType = coverageTypeSchema.safeParse(coverageType)
+  if (!parsedCoverageType.success) {
     throw new ApiRouteError(400, 'VALIDATION_ERROR', t('errors.invalid_coverage_type') || 'Invalid coverageType')
   }
 
@@ -80,6 +82,6 @@ export const POST = withApiErrorHandler(async function POST(req: NextRequest) {
     throw new ApiRouteError(400, 'VALIDATION_ERROR', t('errors.invalid_coverage_amount') || 'Invalid coverageAmount; must be > 0')
   }
 
-  const xdr = await buildCreatePolicyTx(caller, name, coverageType, mp, ca)
+  const xdr = await buildCreatePolicyTx(caller, name, parsedCoverageType.data, mp, ca)
   return NextResponse.json({ xdr })
 })
