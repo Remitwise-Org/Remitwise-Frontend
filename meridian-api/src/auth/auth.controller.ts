@@ -13,6 +13,8 @@ import { RefreshTokenDto } from './dto/refresh-token-dto';
 import { LogoutDto } from './dto/logout.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 import { ResendVerificationDto } from './dto/resend-verification.dto';
+import { RequestPasswordResetDto } from './dto/request-password-reset.dto';
+import { ConfirmPasswordResetDto } from './dto/confirm-password-reset.dto';
 import { Throttle } from '@nestjs/throttler';
 import {
   ApiTags,
@@ -146,5 +148,39 @@ export class AuthController {
     @Body() resendVerificationDto: ResendVerificationDto,
   ) {
     return this.authService.resendVerification(resendVerificationDto.email);
+  }
+
+  @Post('/reset-password')
+  @Public()
+  @Throttle({ write: { limit: 3, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Request a password reset email' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Acknowledgement — never reveals whether the email is registered',
+  })
+  public async requestPasswordReset(
+    @Body() dto: RequestPasswordResetDto,
+  ) {
+    return this.authService.requestPasswordReset(dto.email);
+  }
+
+  @Post('/reset-password/confirm')
+  @Public()
+  @Throttle({ write: { limit: 5, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Confirm a password reset with one-time token and new password',
+  })
+  @ApiResponse({ status: 200, description: 'Password reset successfully' })
+  @ApiResponse({
+    status: 401,
+    description: 'Invalid or expired password reset token',
+  })
+  public async confirmPasswordReset(
+    @Body() dto: ConfirmPasswordResetDto,
+  ) {
+    return this.authService.confirmPasswordReset(dto.token, dto.password);
   }
 }

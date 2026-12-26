@@ -51,4 +51,30 @@ export class MailProvider {
       },
     });
   }
+
+  /**
+   * Password reset mail. The raw token is delivered only in this email —
+   * only its bcrypt hash is persisted on the user row.
+   */
+  public async PasswordResetEmail(
+    user: User,
+    rawToken: string,
+    expiresAt: Date,
+  ): Promise<void> {
+    const appUrl = process.env.APP_URL || 'http://localhost:3000';
+    const link = `${appUrl}/auth/reset-password?token=${rawToken}`;
+
+    await this.mailerService.sendMail({
+      to: user.email,
+      from: 'no-reply@estate-management.com',
+      subject: 'Reset your Meridian password',
+      template: './password-reset',
+      context: {
+        name: user.firstName,
+        email: user.email,
+        link,
+        expiresAt,
+      },
+    });
+  }
 }

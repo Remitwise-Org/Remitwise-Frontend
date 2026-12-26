@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { SignInDto } from '../dto/sign-in.dto';
@@ -6,6 +6,7 @@ import { SignInProviders } from './sign-in.providers';
 import { RefreshTokenDto } from '../dto/refresh-token-dto';
 import { RefreshTokenProvider } from './refreshToken.provider';
 import { VerifyEmailProvider } from './verify-email.provider';
+import { PasswordResetProvider } from './password-reset.provider';
 import { User } from 'src/users/user.entity';
 import { AuditService } from '../../audit/audit.service';
 import { AuditAction } from '../../audit/audit-log.entity';
@@ -23,6 +24,8 @@ export class AuthService {
     private readonly usersRepository: Repository<User>,
     private readonly auditService: AuditService,
     private readonly idempotencyProvider: IdempotencyProvider,
+    @Optional()
+    private readonly passwordResetProvider?: PasswordResetProvider,
   ) {}
 
   /**
@@ -136,5 +139,24 @@ export class AuthService {
       { userId },
       () => this.refreshTokenProvider.logoutAll(userId),
     );
+  }
+
+  public async requestPasswordReset(email: string, idempotencyKey?: string) {
+    if (!this.passwordResetProvider) {
+      throw new Error('PasswordResetProvider is not configured');
+    }
+    return await this.withIdempotency(
+      'auth:reset-password',
+      idempotencyKey,
+      { email },
+      () => this.passwordResetProvider!.requestReset(email),
+    );
+  }
+
+  public async confirmPasswordReset(token: string, password: string) {
+    if (!this.passwordResetProvider) {
+      throw new Error('PasswordResetProvider is not configured');
+    }
+    return await this.passwordResetProvider.confirmReset(token, password);
   }
 }
