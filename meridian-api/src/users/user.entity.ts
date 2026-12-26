@@ -66,6 +66,14 @@ export class User {
   @Column('datetime', { nullable: true })
   emailVerificationExpires: Date | null;
 
+  @Exclude()
+  @Column('varchar', { nullable: true })
+  passwordResetToken: string | null;
+
+  @Exclude()
+  @Column('datetime', { nullable: true })
+  passwordResetExpires: Date | null;
+
   // Envelope encryption (issue #631): id of this user's Data Encryption
   // Key (DEK) in `data_encryption_keys`; `encryptedData` holds the JSON
   // envelope(s) of reversibly-encrypted sensitive fields (e.g. the

@@ -37,6 +37,18 @@ jest.mock('src/users/providers/user-auth.facade', () => ({}), {
   virtual: true,
 });
 jest.mock('src/users/providers/user.services', () => ({}), { virtual: true });
+jest.mock(
+  'src/users/dto/create-user.dto',
+  () => ({
+    PASSWORD_MIN_LENGTH: 8,
+    PASSWORD_MAX_LENGTH: 16,
+    PASSWORD_MAX_LENGTH_MESSAGE: 'Password too long',
+    PASSWORD_STRENGTH_REGEX:
+      /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?`~]).{8,16}$/,
+    PASSWORD_STRENGTH_MESSAGE: 'Password weak',
+  }),
+  { virtual: true },
+);
 
 import { AuthController } from './auth.controller';
 import { AuthService } from './providers/auth.service';
@@ -50,6 +62,8 @@ describe('AuthController (integration)', () => {
     RefreshToken: jest.Mock;
     logout: jest.Mock;
     logoutAll: jest.Mock;
+    requestPasswordReset: jest.Mock;
+    confirmPasswordReset: jest.Mock;
   };
 
   const buildMockGuard = (userPayload: { sub: number | string } | null) => {
@@ -77,6 +91,15 @@ describe('AuthController (integration)', () => {
       logout: jest.fn(async () => ({ message: 'Logged out successfully' })),
       logoutAll: jest.fn(async () => ({
         message: 'All sessions revoked successfully',
+      })),
+      requestPasswordReset: jest.fn(async () => ({
+        status: 'ok',
+        message:
+          'If that email belongs to an account, a password reset link has been sent.',
+      })),
+      confirmPasswordReset: jest.fn(async () => ({
+        status: 'ok',
+        message: 'Password reset successfully.',
       })),
     };
 
@@ -181,5 +204,33 @@ describe('AuthController (integration)', () => {
     await app.init();
 
     await request(app.getHttpServer()).post('/auth/logout-all').expect(400);
+  });
+
+  it('POST /auth/reset-password forwards the email to AuthService', async () => {
+    await request(app.getHttpServer())
+      .post('/auth/reset-password')
+      .send({ email: 'a@b.com' })
+      .expect(200)
+      .expect((res) => {
+        expect(res.body.status).toBe('ok');
+      });
+
+    expect(authService.requestPasswordReset).toHaveBeenCalledWith('a@b.com');
+  });
+
+  it('POST /auth/reset-password/confirm forwards token and password to AuthService', async () => {
+    const token = 'a'.repeat(64);
+    await request(app.getHttpServer())
+      .post('/auth/reset-password/confirm')
+      .send({ token, password: 'NewPassword123!' })
+      .expect(200)
+      .expect((res) => {
+        expect(res.body.message).toBe('Password reset successfully.');
+      });
+
+    expect(authService.confirmPasswordReset).toHaveBeenCalledWith(
+      token,
+      'NewPassword123!',
+    );
   });
 });

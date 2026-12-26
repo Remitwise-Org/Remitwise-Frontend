@@ -13,6 +13,7 @@ import { RefreshTokenProvider } from './providers/refreshToken.provider';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { RefreshToken } from './entities/refresh-token.entity';
 import { VerifyEmailProvider } from './providers/verify-email.provider';
+import { PasswordResetProvider } from './providers/password-reset.provider';
 import {
   BcryptVerificationTokenProvider,
   VerificationTokenProvider,
@@ -41,6 +42,7 @@ import { AuthIdempotencyRecord } from './entities/idempotency-record.entity';
     SignInProviders,
     AccountLockoutService,
     VerifyEmailProvider,
+    PasswordResetProvider,
     {
       provide: VerificationTokenProvider,
       useClass: BcryptVerificationTokenProvider,
