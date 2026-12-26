@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import * as StellarSdk from '@stellar/stellar-sdk'
 import {
     buildCreatePolicyTx,
     buildPayPremiumTx,
@@ -6,64 +7,94 @@ import {
     getActivePolicies,
     getPolicy,
     getTotalMonthlyPremium,
+    InsuranceSimulationError,
 } from './insurance'
-import * as StellarSdk from '@stellar/stellar-sdk'
 
 // ─── Stable singleton mock objects ────────────────────────────────────────────
-// vitest's hoisted module factory runs once; we keep mutable refs that each
-// test can reconfigure without re-importing the module under test.
 
 const mockGetAccount = vi.fn()
 const mockSimulateTransaction = vi.fn()
 
-vi.mock('@stellar/stellar-sdk/lib/soroban', () => {
-    function MockServer() {
-        return { getAccount: mockGetAccount, simulateTransaction: mockSimulateTransaction }
-    }
-    return { Server: MockServer }
-})
+vi.mock('@/lib/soroban/client', () => ({
+    getServer: () => ({
+        getAccount: mockGetAccount,
+        simulateTransaction: mockSimulateTransaction,
+    }),
+}))
+
+const INSURANCE_CONTRACT_ID = 'CCV2XK5LVOV2XK5LVOV2XK5LVOV2XK5LVOV2XK5LVOV2XK5LVOV2XMCW'
 
 vi.mock('./network-resolution', () => ({
     getSorobanNetworkPassphrase: () => StellarSdk.Networks.TESTNET,
     resolveContractId: (name: string) => {
-        if (name === 'INSURANCE') return 'CCV2XK5LVOV2XK5LVOV2XK5LVOV2XK5LVOV2XK5LVOV2XK5LVOV2XMCW'
+        if (name === 'INSURANCE') return INSURANCE_CONTRACT_ID
         throw new Error(`Missing contract ID for ${name}`)
     },
 }))
-
-vi.spyOn(StellarSdk.Horizon.Server.prototype, 'loadAccount').mockImplementation(async (accountId: string) => {
-    if (accountId.startsWith('G')) return { sequence: '123' } as any
-    throw new Error('invalid-account')
-})
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const SIM_SOURCE = 'GCKK3OY6NNKYX2WCHUKHOKSAZJVKTZNHMLXR4DPOEXXFHC4AJOM5LZLQ'
 
-// Duck-type Account object that TransactionBuilder.build() accepts.
-function makeMockAccount() {
-    let seq = BigInt(0)
+function makeMockAccount(accountId: string = SIM_SOURCE, sequence: string = '41') {
+    return new StellarSdk.Account(accountId, sequence)
+}
+
+function makeSimulationSuccess(retval: StellarSdk.xdr.ScVal = StellarSdk.nativeToScVal(null)) {
     return {
-        accountId: () => SIM_SOURCE,
-        sequenceNumber: () => seq.toString(),
-        incrementSequenceNumber: () => { seq += BigInt(1) },
+        _parsed: true,
+        id: 'sim-1',
+        latestLedger: 12345,
+        events: [],
+        minResourceFee: '1000',
+        cost: { cpuInsns: '1000', memBytes: '100' },
+        transactionData: new StellarSdk.SorobanDataBuilder(),
+        result: {
+            auth: [],
+            retval,
+        },
     }
 }
 
 function prepareSimSuccess(retval: unknown) {
     mockGetAccount.mockResolvedValue(makeMockAccount())
-    mockSimulateTransaction.mockResolvedValue({
-        result: { retval: StellarSdk.nativeToScVal(retval) },
-    })
+    mockSimulateTransaction.mockResolvedValue(
+        makeSimulationSuccess(StellarSdk.nativeToScVal(retval))
+    )
+}
+
+function prepareWriteSimSuccess(caller: string, sequence: string = '41') {
+    mockGetAccount.mockResolvedValue(makeMockAccount(caller, sequence))
+    mockSimulateTransaction.mockResolvedValue(makeSimulationSuccess())
 }
 
 function prepareSimError(msg: string) {
     mockGetAccount.mockResolvedValue(makeMockAccount())
-    mockSimulateTransaction.mockResolvedValue({ error: msg })
+    mockSimulateTransaction.mockResolvedValue({
+        id: 'sim-err',
+        latestLedger: 12345,
+        events: [],
+        error: msg,
+    })
 }
 
 function prepareRpcDown() {
     mockGetAccount.mockRejectedValue(new Error('RPC timeout'))
+}
+
+function decodeSingleContractCall(xdrStr: string) {
+    const tx = new StellarSdk.Transaction(xdrStr, StellarSdk.Networks.TESTNET)
+    expect(tx.operations).toHaveLength(1)
+    const op = tx.operations[0]
+    expect(op.type).toBe('invokeHostFunction')
+    if (op.type !== 'invokeHostFunction') {
+        throw new Error(`Expected invokeHostFunction, got ${op.type}`)
+    }
+    const invokeOp = op.func.invokeContract()
+    const contractId = StellarSdk.Address.fromScAddress(invokeOp.contractAddress()).toString()
+    const method = invokeOp.functionName().toString()
+    const args = invokeOp.args()
+    return { tx, contractId, method, args }
 }
 
 // ─── Raw policy as returned by scValToNative ──────────────────────────────────
@@ -93,51 +124,150 @@ describe('insurance helper', () => {
     // ─── Transaction builders ────────────────────────────────────────────
 
     describe('buildCreatePolicyTx', () => {
-        it('returns a valid XDR for creating a policy', async () => {
-            const xdrStr = await buildCreatePolicyTx(validPublicKey, 'Health Insurance', 'Medical', 100, 50000)
+        it('builds, simulates, and assembles a create_policy invocation with typed args and non-zero sequence', async () => {
+            prepareWriteSimSuccess(validPublicKey, '41')
+
+            const xdrStr = await buildCreatePolicyTx(
+                validPublicKey,
+                'Health Insurance',
+                'Health',
+                100.5,
+                50000
+            )
+
             expect(typeof xdrStr).toBe('string')
             expect(xdrStr.length).toBeGreaterThan(0)
+            expect(mockGetAccount).toHaveBeenCalledWith(validPublicKey)
+            expect(mockSimulateTransaction).toHaveBeenCalledTimes(1)
 
-            const tx = new StellarSdk.Transaction(xdrStr, StellarSdk.Networks.TESTNET)
-            expect(tx.operations).toHaveLength(4)
+            const { tx, contractId, method, args } = decodeSingleContractCall(xdrStr)
+            expect(tx.sequence).toBe('42')
+            expect(BigInt(tx.sequence)).toBeGreaterThan(0n)
+            expect(contractId).toBe(INSURANCE_CONTRACT_ID)
+            expect(method).toBe('create_policy')
+            expect(args).toHaveLength(5)
+
+            expect(args[0].switch().name).toBe('scvAddress')
+            expect(StellarSdk.scValToNative(args[0])).toBe(validPublicKey)
+
+            expect(args[1].switch().name).toBe('scvString')
+            expect(StellarSdk.scValToNative(args[1])).toBe('Health Insurance')
+
+            expect(args[2].switch().name).toBe('scvSymbol')
+            expect(StellarSdk.scValToNative(args[2])).toBe('health')
+
+            expect(args[3].switch().name).toBe('scvI128')
+            expect(StellarSdk.scValToNative(args[3])).toBe(1_005_000_000n)
+
+            expect(args[4].switch().name).toBe('scvI128')
+            expect(StellarSdk.scValToNative(args[4])).toBe(500_000_000_000n)
+        })
+
+        it('throws InsuranceSimulationError (502) when simulation returns an error', async () => {
+            mockGetAccount.mockResolvedValue(makeMockAccount(validPublicKey, '10'))
+            mockSimulateTransaction.mockResolvedValue({
+                id: 'sim-err',
+                latestLedger: 12345,
+                events: [],
+                error: 'HostError: simulation boom',
+            })
+
+            await expect(
+                buildCreatePolicyTx(validPublicKey, 'Health Plan', 'Health', 25, 1000)
+            ).rejects.toMatchObject({
+                name: 'InsuranceSimulationError',
+                status: 502,
+                httpStatus: 502,
+                code: 'SIMULATION_FAILED',
+            })
+        })
+
+        it('throws InsuranceSimulationError (502) when simulateTransaction rejects', async () => {
+            mockGetAccount.mockResolvedValue(makeMockAccount(validPublicKey, '10'))
+            mockSimulateTransaction.mockRejectedValue(new Error('RPC unreachable'))
+
+            await expect(
+                buildCreatePolicyTx(validPublicKey, 'Health Plan', 'Health', 25, 1000)
+            ).rejects.toBeInstanceOf(InsuranceSimulationError)
         })
 
         it('throws for invalid owner public key', async () => {
             await expect(
-                buildCreatePolicyTx('invalid-key', 'Health', 'Medical', 100, 5000)
+                buildCreatePolicyTx('invalid-key', 'Health', 'Health', 100, 5000)
             ).rejects.toThrow('invalid-owner')
         })
 
         it('throws for invalid name', async () => {
             await expect(
-                buildCreatePolicyTx(validPublicKey, '', 'Medical', 100, 5000)
+                buildCreatePolicyTx(validPublicKey, '', 'Health', 100, 5000)
             ).rejects.toThrow('invalid-name')
         })
 
-        it('throws for invalid coverage type', async () => {
+        it('throws for empty coverage type', async () => {
             await expect(
                 buildCreatePolicyTx(validPublicKey, 'Health', '', 100, 5000)
             ).rejects.toThrow('invalid-coverageType')
         })
 
-        it('throws for negative premium', async () => {
+        it('throws for coverage type outside shared enum', async () => {
             await expect(
-                buildCreatePolicyTx(validPublicKey, 'Health', 'Medical', -10, 5000)
+                buildCreatePolicyTx(validPublicKey, 'Health', 'Medical', 100, 5000)
+            ).rejects.toThrow('invalid-coverageType')
+        })
+
+        it('throws for negative or zero premium', async () => {
+            await expect(
+                buildCreatePolicyTx(validPublicKey, 'Health', 'Health', -10, 5000)
+            ).rejects.toThrow('invalid-monthlyPremium')
+            await expect(
+                buildCreatePolicyTx(validPublicKey, 'Health', 'Health', 0, 5000)
             ).rejects.toThrow('invalid-monthlyPremium')
         })
 
-        it('throws for negative coverage amount', async () => {
+        it('throws for negative or zero coverage amount', async () => {
             await expect(
-                buildCreatePolicyTx(validPublicKey, 'Health', 'Medical', 100, -5000)
+                buildCreatePolicyTx(validPublicKey, 'Health', 'Health', 100, -5000)
+            ).rejects.toThrow('invalid-coverageAmount')
+            await expect(
+                buildCreatePolicyTx(validPublicKey, 'Health', 'Health', 100, 0)
             ).rejects.toThrow('invalid-coverageAmount')
         })
     })
 
     describe('buildPayPremiumTx', () => {
-        it('returns a valid XDR', async () => {
+        it('builds, simulates, and assembles a pay_premium invocation with typed args and non-zero sequence', async () => {
+            prepareWriteSimSuccess(validPublicKey, '7')
+
             const xdrStr = await buildPayPremiumTx(validPublicKey, 'policy-123')
-            const tx = new StellarSdk.Transaction(xdrStr, StellarSdk.Networks.TESTNET)
-            expect(tx.operations).toHaveLength(1)
+            expect(mockGetAccount).toHaveBeenCalledWith(validPublicKey)
+            expect(mockSimulateTransaction).toHaveBeenCalledTimes(1)
+
+            const { tx, contractId, method, args } = decodeSingleContractCall(xdrStr)
+            expect(tx.sequence).toBe('8')
+            expect(BigInt(tx.sequence)).toBeGreaterThan(0n)
+            expect(contractId).toBe(INSURANCE_CONTRACT_ID)
+            expect(method).toBe('pay_premium')
+            expect(args).toHaveLength(2)
+
+            expect(args[0].switch().name).toBe('scvAddress')
+            expect(StellarSdk.scValToNative(args[0])).toBe(validPublicKey)
+
+            expect(args[1].switch().name).toBe('scvString')
+            expect(StellarSdk.scValToNative(args[1])).toBe('policy-123')
+        })
+
+        it('throws InsuranceSimulationError when simulation fails', async () => {
+            mockGetAccount.mockResolvedValue(makeMockAccount(validPublicKey, '7'))
+            mockSimulateTransaction.mockResolvedValue({
+                id: 'sim-err',
+                latestLedger: 12345,
+                events: [],
+                error: 'insufficient balance',
+            })
+
+            await expect(buildPayPremiumTx(validPublicKey, 'policy-123')).rejects.toBeInstanceOf(
+                InsuranceSimulationError
+            )
         })
 
         it('throws for invalid caller', async () => {
@@ -150,10 +280,39 @@ describe('insurance helper', () => {
     })
 
     describe('buildDeactivatePolicyTx', () => {
-        it('returns a valid XDR', async () => {
+        it('builds, simulates, and assembles a deactivate_policy invocation with typed args and non-zero sequence', async () => {
+            prepareWriteSimSuccess(validPublicKey, '99')
+
             const xdrStr = await buildDeactivatePolicyTx(validPublicKey, 'policy-456')
-            const tx = new StellarSdk.Transaction(xdrStr, StellarSdk.Networks.TESTNET)
-            expect(tx.operations).toHaveLength(1)
+            expect(mockGetAccount).toHaveBeenCalledWith(validPublicKey)
+            expect(mockSimulateTransaction).toHaveBeenCalledTimes(1)
+
+            const { tx, contractId, method, args } = decodeSingleContractCall(xdrStr)
+            expect(tx.sequence).toBe('100')
+            expect(BigInt(tx.sequence)).toBeGreaterThan(0n)
+            expect(contractId).toBe(INSURANCE_CONTRACT_ID)
+            expect(method).toBe('deactivate_policy')
+            expect(args).toHaveLength(2)
+
+            expect(args[0].switch().name).toBe('scvAddress')
+            expect(StellarSdk.scValToNative(args[0])).toBe(validPublicKey)
+
+            expect(args[1].switch().name).toBe('scvString')
+            expect(StellarSdk.scValToNative(args[1])).toBe('policy-456')
+        })
+
+        it('throws InsuranceSimulationError when simulation fails', async () => {
+            mockGetAccount.mockResolvedValue(makeMockAccount(validPublicKey, '99'))
+            mockSimulateTransaction.mockResolvedValue({
+                id: 'sim-err',
+                latestLedger: 12345,
+                events: [],
+                error: 'active claim in progress',
+            })
+
+            await expect(
+                buildDeactivatePolicyTx(validPublicKey, 'policy-456')
+            ).rejects.toBeInstanceOf(InsuranceSimulationError)
         })
 
         it('throws for invalid caller', async () => {

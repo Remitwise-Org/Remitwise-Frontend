@@ -1,7 +1,10 @@
 import { NextRequest } from "next/server";
 import { NextResponse } from 'next/server'
 import { getTranslator } from '../../../../../../lib/i18n'
-import { buildPayPremiumTx } from '../../../../../../lib/contracts/insurance'
+import {
+  buildPayPremiumTx,
+  InsuranceSimulationError,
+} from '../../../../../../lib/contracts/insurance'
 import { StrKey } from '@stellar/stellar-sdk'
 import { requireAuth } from '@/lib/session'
 
@@ -24,8 +27,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     const xdr = await buildPayPremiumTx(caller, policyId)
     return NextResponse.json({ xdr })
-  } catch (err: any) {
+  } catch (err: unknown) {
     const t = getTranslator(req);
-    return NextResponse.json({ error: err?.message || t('errors.internal_server_error') }, { status: 500 })
+    if (err instanceof InsuranceSimulationError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        { status: 502 }
+      )
+    }
+    const message = err instanceof Error ? err.message : undefined;
+    return NextResponse.json({ error: message || t('errors.internal_server_error') }, { status: 500 })
   }
 }
