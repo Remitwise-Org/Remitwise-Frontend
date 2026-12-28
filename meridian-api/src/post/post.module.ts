@@ -8,6 +8,7 @@ import { Post } from './post.entity';
 import { UsersModule } from 'src/users/users.module';
 import { TagModule } from 'src/tag/tag.module';
 import { PaginationModule } from 'src/common/pagination/pagination.module';
+import { AuditModule } from 'src/audit/audit.module';
 // import { TagsService } from 'src/tag/tags.service';
 
 @Module({
@@ -16,6 +17,7 @@ import { PaginationModule } from 'src/common/pagination/pagination.module';
     TagModule,
     TypeOrmModule.forFeature([Post]),
     PaginationModule,
+    AuditModule,
   ],
   controllers: [PostController],
   providers: [PostsService],

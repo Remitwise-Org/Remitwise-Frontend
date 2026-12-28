@@ -227,6 +227,65 @@ export interface paths {
       };
     };
   };
+  "/v1/transactions/submit": {
+    /**
+     * Submit Signed Stellar Transaction
+     * @description Validates and submits a signed Stellar transaction XDR to Horizon for the authenticated wallet.
+     */
+    post: {
+      parameters: {
+        header?: {
+          /** @description Optional idempotency key to prevent duplicate submissions on retry. */
+          "Idempotency-Key"?: string;
+        };
+      };
+      requestBody: {
+        content: {
+          "application/json": {
+            /** @description Base64-encoded signed Stellar transaction envelope XDR. */
+            signedXdr: string;
+            /** @description Optional Stellar network passphrase; if provided it must match the server network. */
+            networkPassphrase?: string;
+          };
+        };
+      };
+      responses: {
+        /** @description Transaction submitted to Stellar Horizon */
+        200: {
+          content: {
+            "application/json": {
+              hash: string;
+              ledger: number;
+            };
+          };
+        };
+        /** @description Invalid XDR, wrong network passphrase, unsupported envelope, source mismatch, or Stellar validation failure */
+        400: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+        /** @description Unauthorized */
+        401: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+        /** @description Stellar sequence or timing conflict (e.g. tx_bad_seq) or idempotency key in progress */
+        409: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+        /** @description Stellar Horizon submission error */
+        502: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+      };
+    };
+  };
   "/v1/remittance/status/{txHash}": {
     /** Get Remittance Status */
     get: {
@@ -1671,11 +1730,31 @@ export interface paths {
      */
     get: {
       responses: {
-        /** @description Successful response */
+        /** @description Paginated list of the signed-in owner's savings goals */
         200: {
           content: {
             "application/json": {
-              [key: string]: unknown;
+              data: components["schemas"]["SavingsGoal"][];
+              /** @description Cursor for the next page (if available) */
+              nextCursor?: string;
+              /** @description Indicates if more items are available */
+              hasMore: boolean;
+            };
+          };
+        };
+        /** @description Unauthorized */
+        401: {
+          content: {
+            "application/json": components["schemas"]["ApiError"];
+          };
+        };
+        /** @description Contract read failed; the request can be retried */
+        503: {
+          content: {
+            "application/json": {
+              error: string;
+              /** @enum {boolean} */
+              retryable: true;
             };
           };
         };
@@ -2882,6 +2961,38 @@ export interface components {
          */
         expiresAt?: number;
       };
+    };
+    SavingsGoal: {
+      /**
+       * @description Unique identifier for the goal
+       * @example goal-1
+       */
+      id: string;
+      /**
+       * @description Name of the savings goal
+       * @example Emergency Fund
+       */
+      name: string;
+      /**
+       * @description Target amount to save
+       * @example 10000
+       */
+      targetAmount: number;
+      /**
+       * @description Current amount saved
+       * @example 4500
+       */
+      currentAmount: number;
+      /**
+       * @description Target date as a Unix timestamp in seconds
+       * @example 1735689600
+       */
+      targetDate: number;
+      /**
+       * @description Whether the goal is locked
+       * @example false
+       */
+      locked: boolean;
     };
     WebhookDlqResponse: {
       /** @example true */

@@ -92,7 +92,7 @@ describe('deep-link id attributes', () => {
   })
 
   it('RecentTransactionsWidget root element has id="recent-transactions"', () => {
-    renderWithProviders(<RecentTransactionsWidget />)
+    renderWithProviders(<RecentTransactionsWidget transactions={[{ id: '1', date: 'Jan 1, 2026', description: 'Test', category: 'Transfer', amount: '$10.00', status: 'Completed' }]} />)
     expect(document.getElementById(WIDGET_IDS.RECENT_TRANSACTIONS)).toBeInTheDocument()
   })
 

@@ -28,14 +28,6 @@ export class CreateTweetDto {
   @IsString()
   image?: string;
 
-  @ApiProperty({
-    description: 'ID of the user who is posting the tweet',
-    example: 1,
-  })
-  @IsNotEmpty()
-  @IsInt()
-  userId: number;
-
   @ApiPropertyOptional({
     description: 'Optional array of hashtag IDs',
     example: [1, 2],

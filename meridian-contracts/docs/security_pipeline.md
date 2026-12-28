@@ -21,7 +21,7 @@ This project includes a comprehensive automated security pipeline that runs on e
 
 ## Running Locally
 
-To run the security audit locally:
+From the `meridian-contracts/` directory, run the security audit locally:
 
 ```bash
 # Build the audit tool
@@ -30,6 +30,11 @@ cargo build --release --bin security-audit
 # Run the audit
 ./target/release/security-audit audit --report report.json
 ```
+
+`report.json` is generated locally and ignored by Git. Regenerate it for the
+checkout you are auditing; an old local report is not the current project
+security status. Local compiler captures `cargo_err.txt` and `test_output.txt`
+are also ignored and must not be committed.
 
 To run formal verification:
 

@@ -1,14 +1,11 @@
 #![no_std]
 
-use soroban_sdk::{
-    contract, contractimpl, contracttype, symbol_short, Address, Env, IntoVal, Symbol,
-};
+use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env, IntoVal};
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::events::emit_event_with;
 use stellar_insured_lib::state_root::get_state_root;
-use stellar_insured_lib::{
-    ClaimStatus, InsuranceClaim, InsurancePolicy, PoolStats,
-};
+use stellar_insured_lib::{ClaimStatus, InsuranceClaim, InsurancePolicy};
+use stellar_insured_risk_pool::RiskPoolContractClient;
 
 #[contracttype]
 #[derive(Clone)]
@@ -183,11 +180,11 @@ impl ClaimsContract {
 
     /// Approve a claim under review. Callable by an authenticated admin, or by
     /// the registered governance contract executing a DAO-approved claim
-    /// proposal (#411). When governance is the caller it is a cross-contract
-    /// invocation, which the host authenticates automatically (an explicit
-    /// require_auth on the caller would double-authorize its address), so the
-    /// gate is the Governance/Admin role check.
+    /// proposal (#411). `caller` is supplied by the invoker, so it must
+    /// authorize the call before its role counts; a contract that invokes this
+    /// directly (governance) is authorized by the host automatically.
     pub fn approve_claim(env: Env, caller: Address, claim_id: u64) {
+        caller.require_auth();
         access_control::require_any_role(
             &env,
             &caller,
@@ -246,14 +243,10 @@ impl ClaimsContract {
 
         // #410: Check risk pool balance before payout
         let risk_pool: Address = env.storage().instance().get(&DataKey::RiskPool).unwrap();
+        let pool_client = RiskPoolContractClient::new(&env, &risk_pool);
 
-        // #410: Check risk pool balance before payout — uses the same
-        // `get_pool_stats` entry point that the pool exposes.
-        let pool_stats: PoolStats = env.invoke_contract(
-            &risk_pool,
-            &Symbol::new(&env, "get_pool_stats"),
-            soroban_sdk::Vec::new(&env),
-        );
+        // Get pool stats to verify available capital
+        let pool_stats = pool_client.get_pool_stats();
 
         if pool_stats.available_capital < claim.amount {
             panic!("Insufficient risk pool funds for payout");
@@ -264,18 +257,7 @@ impl ClaimsContract {
         // the authorized payout trigger: it holds the `Claims` role in the risk
         // pool's registry, and its address is authenticated by the call tree.
         let claims_contract = env.current_contract_address();
-        let risk_pool: Address = env.storage().instance().get(&DataKey::RiskPool).unwrap();
-
-        env.invoke_contract::<()>(
-            &risk_pool,
-            &Symbol::new(&env, "payout_claim"),
-            soroban_sdk::vec![
-                &env,
-                claims_contract.into_val(&env),
-                claim.claimant.clone().into_val(&env),
-                claim.amount.into_val(&env)
-            ],
-        );
+        pool_client.payout_claim(&claims_contract, &claim.claimant, &claim.amount);
 
         // Update total claimed in policy contract
         let policy_contract: Address = env

@@ -7,6 +7,8 @@ use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::events::emit_event_with;
 use stellar_insured_lib::state_root::get_state_root;
 use stellar_insured_lib::{GovernanceAction, GovernanceError, PolicyPatch, Proposal};
+use stellar_insured_claims::ClaimsContractClient;
+use stellar_insured_risk_pool::RiskPoolContractClient;
 
 #[contracttype]
 #[derive(Clone)]
@@ -541,15 +543,8 @@ impl GovernanceContract {
                         .get(&DataKey::ClaimsContract)
                         .ok_or(GovernanceError::ClaimsContractNotSet)?;
                     let gov_addr = env.current_contract_address();
-                    env.invoke_contract::<()>(
-                        &claims_contract,
-                        &symbol_short!("approve"),
-                        soroban_sdk::vec![
-                            &env,
-                            gov_addr.into_val(&env),
-                            claim_id.into_val(&env)
-                        ],
-                    );
+                    let claims_client = ClaimsContractClient::new(&env, &claims_contract);
+                    claims_client.approve_claim(&gov_addr, &claim_id);
                 }
                 GovernanceAction::FundAllocation(recipient, amount) => {
                     // Call risk pool to allocate funds.
@@ -562,16 +557,8 @@ impl GovernanceContract {
                         .get(&DataKey::RiskPoolContract)
                         .ok_or(GovernanceError::RiskPoolContractNotSet)?;
                     let gov_addr = env.current_contract_address();
-                    env.invoke_contract::<()>(
-                        &risk_pool,
-                        &Symbol::new(&env, "payout_claim"),
-                        soroban_sdk::vec![
-                            &env,
-                            gov_addr.into_val(&env),
-                            recipient.into_val(&env),
-                            amount.into_val(&env)
-                        ],
-                    );
+                    let risk_pool_client = RiskPoolContractClient::new(&env, &risk_pool);
+                    risk_pool_client.payout_claim(&gov_addr, &recipient, &amount);
                 }
                 GovernanceAction::PolicyChange(policy_id, patch) => {
                     // #609: apply the DAO-approved patch through the policy

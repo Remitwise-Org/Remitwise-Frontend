@@ -10,6 +10,8 @@ publish = false
 [dependencies]
 soroban-sdk = { workspace = true }
 stellar-insured-lib = { path = "../lib" }
+stellar-insured-claims = { path = "../claims" }
+stellar-insured-risk-pool = { path = "../risk_pool" }
 
 [dependencies.kani]
 version = "0.60"
@@ -29,7 +31,6 @@ optional = true
 # env.register_contract in tests) are compiled in, since they're built here as
 # plain dependencies rather than with --test.
 stellar-insured-slashing = { path = "../slashing", features = ["testutils"] }
-stellar-insured-risk-pool = { path = "../risk_pool", features = ["testutils"] }
 # #609: cross-contract integration tests for the policy-change execution pipeline.
 stellar-insured-policy = { path = "../policy", features = ["testutils"] }
 

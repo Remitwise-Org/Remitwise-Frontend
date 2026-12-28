@@ -252,13 +252,12 @@ impl RiskPoolContract {
     /// Pay out `amount` to `recipient` from available pool capital.
     ///
     /// Only callable by an address that holds the `Claims` role (the registered
-    /// claims contract) or the `Admin` role. The claims contract address is
-    /// authorized once per settle pipeline (by `update_claimed`'s require_auth
-    /// on the same address); authorizing it again here would double-authorize
-    /// the address within one invocation tree and fail the host, so this entry
-    /// point relies on the role registry, which only the authenticated admin
-    /// can grant.
+    /// claims contract) or the `Admin` role. `caller` is supplied by the
+    /// invoker, so it must authorize the call before its role counts; a
+    /// contract that invokes this directly is authorized by the host
+    /// automatically.
     pub fn payout_claim(env: Env, caller: Address, recipient: Address, amount: i128) -> Result<(), RiskPoolError> {
+        caller.require_auth();
         access_control::require_any_role(
             &env,
             &caller,
@@ -306,12 +305,10 @@ impl RiskPoolContract {
     /// Absorb a slashed stake into available pool capital.
     ///
     /// Called by the governance contract (which holds the `Governance` role)
-    /// when a slashing proposal executes, right after `slash_funds` already
-    /// authenticated that same governance address in this call tree. Calling
-    /// require_auth again here would double-authorize the address and fail
-    /// the host, so authorization rests on the Governance role check plus the
-    /// caller being the contract that invoked us.
+    /// when a slashing proposal executes. As the direct invoker, governance is
+    /// authorized by the host automatically; any other caller must sign.
     pub fn absorb_slash(env: Env, caller: Address, target: Address, amount: i128) -> Result<(), RiskPoolError> {
+        caller.require_auth();
         access_control::require_role(&env, &caller, &AccessControlRole::Governance);
 
         if amount <= 0 {

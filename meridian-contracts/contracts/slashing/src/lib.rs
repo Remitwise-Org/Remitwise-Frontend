@@ -138,10 +138,8 @@ impl SlashingContract {
     }
 
     /// Slash a target's stake. Normally invoked by the governance contract
-    /// executing a passed proposal; cross-contract invocations are
-    /// authenticated by the host call tree itself (an explicit require_auth on
-    /// the caller would double-authorize the governance address), so the gate
-    /// is the Governance role granted to governance at initialize.
+    /// executing a passed proposal. As the direct invoker, governance is
+    /// authorized by the host automatically; any other caller must sign.
     pub fn slash_funds(
         env: Env,
         caller: Address,
@@ -150,6 +148,7 @@ impl SlashingContract {
         reason: String,
         amount: i128,
     ) {
+        caller.require_auth();
         access_control::require_role(&env, &caller, &AccessControlRole::Governance);
 
         if is_paused(&env) {

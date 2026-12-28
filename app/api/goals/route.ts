@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withAuth } from '@/lib/auth'; 
 
 import { validatePaginationParams, paginateData, PaginatedResult } from '../../../lib/utils/pagination';
-import { buildCreateGoalTx } from '@/lib/contracts/savings-goals';
+import {
+  buildCreateGoalTx,
+  getAllGoals,
+  ContractReadError,
+  SavingsGoal,
+} from '@/lib/contracts/savings-goals';
 import {
   createValidationError,
   handleUnexpectedError
@@ -13,25 +18,9 @@ import {
   validateGoalName
 } from '@/lib/validation/savings-goals';
 import { ApiSuccessResponse } from '@/lib/types/savings-goals';
-// ===== Goal Interface & Mock Data =====
-interface Goal {
-  id: string;
-  title: string;
-  targetAmount: number;
-  currentAmount: number;
-  deadline: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-const mockGoals: Goal[] = [
-  { id: '1', title: 'Emergency Fund', targetAmount: 10000, currentAmount: 4500, deadline: '2024-12-31', createdAt: '2023-01-15', updatedAt: '2023-06-20' },
-  { id: '2', title: 'Vacation Trip', targetAmount: 5000, currentAmount: 1200, deadline: '2024-08-15', createdAt: '2023-03-10', updatedAt: '2023-07-01' },
-  { id: '3', title: 'New Car', targetAmount: 25000, currentAmount: 8000, deadline: '2025-06-30', createdAt: '2023-02-20', updatedAt: '2023-08-15' },
-];
 
 // ===== Auth-wrapped GET =====
-async function getHandler(request: NextRequest, _session: string) {
+async function getHandler(request: NextRequest, session: string) {
   try {
     const url = new URL(request.url);
     const limitParam = url.searchParams.get('limit');
@@ -44,8 +33,10 @@ async function getHandler(request: NextRequest, _session: string) {
 
     const { limit, cursor } = validatePaginationParams(paginationParams);
 
-    const paginatedResult: PaginatedResult<Goal> = paginateData(
-      mockGoals,
+    const goals = await getAllGoals(session);
+
+    const paginatedResult: PaginatedResult<SavingsGoal> = paginateData(
+      goals,
       limit,
       (item) => item.id,
       cursor
@@ -54,6 +45,12 @@ async function getHandler(request: NextRequest, _session: string) {
     return NextResponse.json(paginatedResult);
   } catch (error) {
     console.error('Error fetching goals:', error);
+    if (error instanceof ContractReadError) {
+      return NextResponse.json(
+        { error: 'Unable to read goals. Please try again.', retryable: true },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ error: 'Failed to fetch goals' }, { status: 500 });
   }
 }

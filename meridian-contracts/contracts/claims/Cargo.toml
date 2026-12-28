@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 soroban-sdk = { workspace = true }
 stellar-insured-lib = { path = "../lib" }
+stellar-insured-risk-pool = { path = "../risk_pool" }
 
 [dependencies.kani]
 version = "0.60"

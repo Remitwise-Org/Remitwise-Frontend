@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import * as request from 'supertest';
 
 jest.mock('../post/post.entity', () => ({ Post: class Post {} }));
@@ -10,15 +11,6 @@ jest.mock('src/tag/tag.entity', () => ({ Tag: class Tag {} }), {
   virtual: true,
 });
 jest.mock('src/metaoption/metaoption.entity', () => ({}), { virtual: true });
-jest.mock('src/metaoption/dto/create-post-meta-options.dto', () => ({}), {
-  virtual: true,
-});
-jest.mock('src/metaoption/dto/update-post-meta-options.dto', () => ({}), {
-  virtual: true,
-});
-jest.mock('src/metaoption/metaoption.controller', () => ({}), {
-  virtual: true,
-});
 jest.mock(
   'src/users/providers/user.services',
   () => ({ UserService: class UserService {} }),
@@ -30,31 +22,9 @@ jest.mock(
   { virtual: true },
 );
 jest.mock(
-  '../dto/post-param.dto',
-  () => ({ GetPostsParamDto: class GetPostsParamDto {} }),
-  { virtual: true },
-);
-jest.mock(
-  '../dto/create-post.dto',
-  () => ({ CreatePostDto: class CreatePostDto {} }),
-  { virtual: true },
-);
-jest.mock(
-  '../dto/patch-post.dto',
-  () => ({ PatchPostDto: class PatchPostDto {} }),
-  { virtual: true },
-);
-jest.mock(
-  '../dto/get-posts.dto',
-  () => ({ GetPostsDto: class GetPostsDto {} }),
-  { virtual: true },
-);
-jest.mock(
   'src/tag/tags.service',
   () => ({ TagsService: class TagsService {} }),
-  {
-    virtual: true,
-  },
+  { virtual: true },
 );
 jest.mock(
   'src/common/pagination/providers/pagination.provider',
@@ -66,40 +36,56 @@ jest.mock(
   () => ({ Paginated: class Paginated {} }),
   { virtual: true },
 );
-jest.mock(
-  'src/auth/constant/auth-constant',
-  () => ({ REQUEST_USER_KEY: 'user', AUTH_TYPE_kEY: 'authType' }),
-  { virtual: true },
-);
-jest.mock('src/DTO/postparamdto', () => ({}), { virtual: true });
-jest.mock('src/DTO/create-post.dto', () => ({}), { virtual: true });
-jest.mock('src/DTO/patch-post.dto', () => ({}), { virtual: true });
-jest.mock('src/DTO/getPostdto', () => ({}), { virtual: true });
-jest.mock('src/common/pagination/dto/pagination-query.dto', () => ({}), {
-  virtual: true,
-});
 
 import { PostController } from './post.controller';
 import { PostsService } from './provider/post.service';
+import {
+  REQUEST_USER_KEY,
+  REQUIRED_PERMISSIONS_KEY,
+} from 'src/auth/constant/auth-constant';
+import { Permission } from 'src/auth/enums/permission.enum';
+import { Role } from 'src/auth/enums/role.enum';
+import { ActiveUserData } from 'src/auth/interfaces/active-user-data.interface';
+
+const mockUser: ActiveUserData = {
+  sub: 1,
+  email: 'author@example.com',
+  role: Role.USER,
+  permissions: [
+    Permission.POSTS_READ,
+    Permission.POSTS_CREATE,
+    Permission.POSTS_UPDATE,
+    Permission.POSTS_DELETE,
+  ],
+  verified: true,
+};
 
 describe('PostController (integration)', () => {
   let app: INestApplication;
+  let currentUser: ActiveUserData | undefined;
   let postsService: {
     FindAllposts: jest.Mock;
     createPost: jest.Mock;
     deleteOne: jest.Mock;
+    restorePost: jest.Mock;
     UpdatePost: jest.Mock;
   };
 
   beforeEach(async () => {
+    currentUser = mockUser;
     postsService = {
       FindAllposts: jest.fn(async () => ({
         data: [{ id: 1, title: 'Hello' }],
         nextCursor: null,
         total: 1,
       })),
-      createPost: jest.fn(async (dto) => ({ id: 1, ...dto })),
+      createPost: jest.fn(async (dto, user) => ({
+        id: 1,
+        ...dto,
+        author: { id: user.sub },
+      })),
       deleteOne: jest.fn(async (id) => ({ deleted: true, id })),
+      restorePost: jest.fn(async (id) => ({ restored: true, id })),
       UpdatePost: jest.fn(async (dto) => ({ id: dto.id, ...dto })),
     };
 
@@ -109,11 +95,42 @@ describe('PostController (integration)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
+    app.use((req, _res, next) => {
+      if (currentUser) {
+        req[REQUEST_USER_KEY] = currentUser;
+      }
+      next();
+    });
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+        transformOptions: { enableImplicitConversion: true },
+      }),
+    );
     await app.init();
   });
 
   afterEach(async () => {
     await app.close();
+  });
+
+  describe('RBAC metadata', () => {
+    const reflector = new Reflector();
+    const permissionsOf = (handler: string): Permission[] | undefined =>
+      reflector.getAllAndOverride<Permission[]>(REQUIRED_PERMISSIONS_KEY, [
+        PostController.prototype[handler as keyof PostController],
+        PostController,
+      ]);
+
+    it('declares permissions on all post handlers', () => {
+      expect(permissionsOf('getPosts')).toEqual([Permission.POSTS_READ]);
+      expect(permissionsOf('Createpost')).toEqual([Permission.POSTS_CREATE]);
+      expect(permissionsOf('deleteOne')).toEqual([Permission.POSTS_DELETE]);
+      expect(permissionsOf('restorePost')).toEqual([Permission.POSTS_DELETE]);
+      expect(permissionsOf('updatePostTag')).toEqual([Permission.POSTS_UPDATE]);
+    });
   });
 
   it('GET /posts delegates to FindAllposts', async () => {
@@ -127,11 +144,12 @@ describe('PostController (integration)', () => {
     expect(postsService.FindAllposts).toHaveBeenCalled();
   });
 
-  it('POST /posts delegates to createPost', async () => {
+  it('POST /posts delegates to createPost with the authenticated user', async () => {
     const dto = {
-      title: 'Hello',
+      title: 'Hello World',
       content: 'World',
-      authorId: 1,
+      postType: 'post',
+      PostStatus: 'draft',
       tags: [1],
     };
 
@@ -140,15 +158,48 @@ describe('PostController (integration)', () => {
       .send(dto)
       .expect(201)
       .expect((res) => {
-        expect(res.body.title).toBe('Hello');
+        expect(res.body.title).toBe('Hello World');
+        expect(res.body.author.id).toBe(1);
       });
 
     expect(postsService.createPost).toHaveBeenCalledWith(
       expect.objectContaining(dto),
+      mockUser,
     );
   });
 
-  it('DELETE /posts?id=N delegates to deleteOne', async () => {
+  it('POST /posts rejects client-supplied authorId', async () => {
+    await request(app.getHttpServer())
+      .post('/posts')
+      .send({
+        title: 'Spoofed Post',
+        content: 'World',
+        postType: 'post',
+        PostStatus: 'draft',
+        authorId: 999,
+      })
+      .expect(400);
+
+    expect(postsService.createPost).not.toHaveBeenCalled();
+  });
+
+  it('POST /posts returns 401 when authenticated user is missing', async () => {
+    currentUser = undefined;
+
+    await request(app.getHttpServer())
+      .post('/posts')
+      .send({
+        title: 'Hello World',
+        content: 'World',
+        postType: 'post',
+        PostStatus: 'draft',
+      })
+      .expect(401);
+
+    expect(postsService.createPost).not.toHaveBeenCalled();
+  });
+
+  it('DELETE /posts?id=N delegates to deleteOne with acting user', async () => {
     await request(app.getHttpServer())
       .delete('/posts?id=7')
       .expect(200)
@@ -156,14 +207,33 @@ describe('PostController (integration)', () => {
         expect(res.body).toEqual({ deleted: true, id: 7 });
       });
 
-    expect(postsService.deleteOne).toHaveBeenCalledWith(7);
+    expect(postsService.deleteOne).toHaveBeenCalledWith(
+      7,
+      mockUser,
+      expect.anything(),
+    );
   });
 
   it('DELETE /posts returns 400 when id is not numeric', async () => {
     await request(app.getHttpServer()).delete('/posts?id=abc').expect(400);
   });
 
-  it('PATCH /posts delegates to UpdatePost', async () => {
+  it('POST /posts/:id/restore delegates to restorePost with acting user', async () => {
+    await request(app.getHttpServer())
+      .post('/posts/7/restore')
+      .expect(201)
+      .expect((res) => {
+        expect(res.body).toEqual({ restored: true, id: 7 });
+      });
+
+    expect(postsService.restorePost).toHaveBeenCalledWith(
+      7,
+      mockUser,
+      expect.anything(),
+    );
+  });
+
+  it('PATCH /posts delegates to UpdatePost with acting user', async () => {
     const dto = { id: 1, title: 'Updated' };
 
     await request(app.getHttpServer())
@@ -176,6 +246,17 @@ describe('PostController (integration)', () => {
 
     expect(postsService.UpdatePost).toHaveBeenCalledWith(
       expect.objectContaining(dto),
+      mockUser,
+      expect.anything(),
     );
+  });
+
+  it('PATCH /posts rejects client-supplied authorId', async () => {
+    await request(app.getHttpServer())
+      .patch('/posts')
+      .send({ id: 1, title: 'Updated', authorId: 999 })
+      .expect(400);
+
+    expect(postsService.UpdatePost).not.toHaveBeenCalled();
   });
 });

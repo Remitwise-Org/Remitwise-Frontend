@@ -1734,12 +1734,47 @@ paths:
       description: Route contract for /goals. See the corresponding app/api route handler for request and response details.
       responses:
         '200':
-          description: Successful response
+          description: Paginated list of the signed-in owner's savings goals
           content:
             application/json:
               schema:
                 type: object
-                additionalProperties: true
+                required:
+                  - data
+                  - hasMore
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SavingsGoal'
+                  nextCursor:
+                    type: string
+                    description: Cursor for the next page (if available)
+                  hasMore:
+                    type: boolean
+                    description: Indicates if more items are available
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '503':
+          description: Contract read failed; the request can be retried
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - error
+                  - retryable
+                properties:
+                  error:
+                    type: string
+                  retryable:
+                    type: boolean
+                    enum:
+                      - true
         default:
           description: Error response
           content:
@@ -2798,6 +2833,40 @@ components:
               type: number
               description: Session expiry timestamp in milliseconds since epoch
               example: 1700000000000
+    SavingsGoal:
+      type: object
+      required:
+        - id
+        - name
+        - targetAmount
+        - currentAmount
+        - targetDate
+        - locked
+      properties:
+        id:
+          type: string
+          description: Unique identifier for the goal
+          example: goal-1
+        name:
+          type: string
+          description: Name of the savings goal
+          example: Emergency Fund
+        targetAmount:
+          type: number
+          description: Target amount to save
+          example: 10000
+        currentAmount:
+          type: number
+          description: Current amount saved
+          example: 4500
+        targetDate:
+          type: number
+          description: Target date as a Unix timestamp in seconds
+          example: 1735689600
+        locked:
+          type: boolean
+          description: Whether the goal is locked
+          example: false
     WebhookDlqResponse:
       type: object
       properties:

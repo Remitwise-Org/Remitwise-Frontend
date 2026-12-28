@@ -28,6 +28,24 @@ export enum Permission {
   /** Delete a post. */
   POSTS_DELETE = 'posts:delete',
 
+  // ---- tweets ----
+  /** Create a tweet (POST /tweets/create-tweet). Any authenticated user. */
+  TWEETS_CREATE = 'tweets:create',
+  /** Read tweets (GET /tweets/:userId). */
+  TWEETS_READ = 'tweets:read',
+  /** Update a tweet (PATCH /tweets/update-tweet). Owner or admin. */
+  TWEETS_UPDATE = 'tweets:update',
+  /** Delete a tweet (DELETE /tweets/:id). Owner or admin. */
+  TWEETS_DELETE = 'tweets:delete',
+
+  // ---- tags ----
+  /** Create or manage tags (POST /tag). Moderators + admins. */
+  TAGS_CREATE = 'tags:create',
+
+  // ---- meta-options ----
+  /** Create or manage post meta options (POST /meta-options). Moderators + admins. */
+  META_OPTIONS_CREATE = 'meta-options:create',
+
   // ---- uploads ----
   /** Upload a file asset (POST /upload). Any authenticated user. */
   UPLOAD_CREATE = 'upload:create',
