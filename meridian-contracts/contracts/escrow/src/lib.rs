@@ -10,7 +10,7 @@ mod migration_test;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, symbol_short, Address, Env, Vec};
+use soroban_sdk::{contract, contractimpl, symbol_short, Address, Env, Symbol};
 
 use soroban_sdk::token::Client as TokenClient;
 
@@ -21,7 +21,9 @@ use stellar_insured_lib::state_root::get_state_root;
 use stellar_insured_lib::{EscrowError, ValidationError};
 
 use storage::{DataKey, StorageVersion};
-use types::{ApprovalType, EscrowData, EscrowStatus, MultiSigConfig};
+use types::{
+    ApprovalType, CreateEscrowParams, EscrowData, EscrowStatus, MultiSigConfig,
+};
 use validation::{
     require_future_timestamp, require_non_zero_address, require_non_zero_u64, require_not_paused,
     require_positive_amount, require_valid_multisig, require_valid_transition,
@@ -103,11 +105,13 @@ impl AdvancedEscrow {
         beneficiary: Address,
         fee_recipient: Address,
         token: Address,
-        participants: Vec<Address>,
-        required_signatures: u32,
-        release_time_lock: Option<u64>,
-        nonce: u64,
+        params: CreateEscrowParams,
     ) -> Result<u64, EscrowError> {
+        let participants = params.participants;
+        let required_signatures = params.required_signatures;
+        let release_time_lock = params.release_time_lock;
+        let nonce = params.nonce;
+
         require_not_paused(&env).map_err(|_| EscrowError::Unauthorized)?;
         require_non_zero_u64(property_id, "property_id").map_err(|_| EscrowError::InvalidNonce)?;
         require_positive_amount(amount, "amount").map_err(|_| EscrowError::DepositExceedsAmount)?;
@@ -350,7 +354,7 @@ impl AdvancedEscrow {
         emit_event_with(
             &env,
             symbol_short!("ESCROW"),
-            symbol_short!("REFUND_REQUESTED"),
+            Symbol::new(&env, "REFUND_REQUESTED"),
             &(escrow_id, escrow.depositor),
         );
         Ok(())
@@ -412,7 +416,7 @@ impl AdvancedEscrow {
         env: Env,
         escrow_id: u64,
         raised_by: Address,
-        reason: soroban_sdk::BytesN<32>,
+        _reason: soroban_sdk::BytesN<32>,
     ) -> Result<(), EscrowError> {
         require_not_paused(&env).map_err(|_| EscrowError::Unauthorized)?;
         require_non_zero_u64(escrow_id, "escrow_id").map_err(|_| EscrowError::EscrowNotFound)?;
@@ -441,7 +445,7 @@ impl AdvancedEscrow {
         emit_event_with(
             &env,
             symbol_short!("ESCROW"),
-            symbol_short!("DISPUTE_RAISED"),
+            Symbol::new(&env, "DISPUTE_RAISED"),
             &(escrow_id, raised_by),
         );
         Ok(())
@@ -511,7 +515,7 @@ impl AdvancedEscrow {
         emit_event_with(
             &env,
             symbol_short!("ESCROW"),
-            symbol_short!("DISPUTE_RESOLVED"),
+            Symbol::new(&env, "DISPUTE_RESOLVED"),
             &(escrow_id, resolution),
         );
         Ok(())
@@ -691,8 +695,8 @@ impl AdvancedEscrow {
         env.storage().instance().get(&DataKey::FeeBps).unwrap_or(0)
     }
 
-    pub fn set_role(env: Env, addr: Address, role: AccessControlRole) -> Result<(), EscrowError> {
-        access_control::set_role(&env, &env.current_contract_address(), &addr, role);
+    pub fn set_role(env: Env, caller: Address, addr: Address, role: AccessControlRole) -> Result<(), EscrowError> {
+        access_control::set_role(&env, &caller, &addr, role);
         Ok(())
     }
 

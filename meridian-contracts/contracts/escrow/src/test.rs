@@ -1,10 +1,10 @@
 #[cfg(test)]
 mod test {
-use crate::types::{ApprovalType, EscrowStatus};
-use crate::validation::require_valid_transition;
+    use crate::types::{ApprovalType, CreateEscrowParams, EscrowStatus};
+    use crate::validation::require_valid_transition;
     use crate::AdvancedEscrow;
     use soroban_sdk::testutils::Address as _;
-    use soroban_sdk::{token::Client as TokenClient, Address, Env, Vec};
+    use soroban_sdk::{contract, contractimpl, token::Client as TokenClient, Address, Env, Vec};
 
     // ── mock token contract ──────────────────────────────────────────────
 
@@ -90,6 +90,12 @@ use crate::validation::require_valid_transition;
             env,
             [depositor.clone(), beneficiary.clone(), admin.clone()],
         );
+        let params = CreateEscrowParams {
+            participants,
+            required_signatures: 2,
+            release_time_lock: None,
+            nonce: 1,
+        };
         env.mock_all_auths();
         env.as_contract(escrow_id, || {
             AdvancedEscrow::create_escrow_advanced(
@@ -102,10 +108,7 @@ use crate::validation::require_valid_transition;
                 beneficiary.clone(),
                 fee_recipient.clone(),
                 token_id.clone(),
-                participants,
-                2,
-                None,
-                1,
+                params,
             )
             .unwrap()
         })

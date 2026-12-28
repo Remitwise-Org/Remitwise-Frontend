@@ -76,19 +76,20 @@ impl PolicyContract {
         access_control::init_access_control(&env, &admin);
     }
 
-    pub fn set_role(env: Env, addr: Address, role: AccessControlRole) {
-        access_control::set_role(&env, &env.current_contract_address(), &addr, role);
+    pub fn set_role(env: Env, caller: Address, addr: Address, role: AccessControlRole) {
+        access_control::set_role(&env, &caller, &addr, role);
     }
 
     pub fn issue_policy(
         env: Env,
+        caller: Address,
         holder: Address,
         coverage_amount: i128,
         premium_amount: i128,
         duration_days: u32,
         policy_type: PolicyType,
     ) -> u64 {
-        let caller = env.current_contract_address();
+        caller.require_auth();
         access_control::require_role(&env, &caller, &AccessControlRole::Admin);
 
         // #609: enforce DAO-governed coverage/premium bounds.
@@ -217,8 +218,8 @@ impl PolicyContract {
         );
     }
 
-    pub fn set_claims_contract(env: Env, claims_contract: Address) {
-        let caller = env.current_contract_address();
+    pub fn set_claims_contract(env: Env, caller: Address, claims_contract: Address) {
+        caller.require_auth();
         access_control::require_role(&env, &caller, &AccessControlRole::Admin);
         env.storage()
             .instance()
@@ -227,8 +228,8 @@ impl PolicyContract {
 
     // #609: register the Governance contract trusted to patch policies and
     // update DAO-governed parameters. Admin-gated, mirroring `set_claims_contract`.
-    pub fn set_governance_contract(env: Env, governance_contract: Address) {
-        let caller = env.current_contract_address();
+    pub fn set_governance_contract(env: Env, caller: Address, governance_contract: Address) {
+        caller.require_auth();
         access_control::require_role(&env, &caller, &AccessControlRole::Admin);
         env.storage()
             .instance()
@@ -366,7 +367,8 @@ impl PolicyContract {
 mod tests {
     use super::*;
     use soroban_sdk::testutils::Address as _;
-    use soroban_sdk::{Address, Env};
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    use soroban_sdk::{Address, Env, IntoVal};
 
     fn setup() -> (Env, Address, Address, Address) {
         let env = Env::default();
@@ -393,15 +395,165 @@ mod tests {
     }
 
     #[test]
+    fn test_admin_can_issue_policy() {
+        let (env, contract, admin, risk) = setup();
+        let holder = Address::generate(&env);
+        let policy_id = env.as_contract(&contract, || {
+            PolicyContract::initialize(env.clone(), admin.clone(), risk);
+            PolicyContract::issue_policy(
+                env.clone(),
+                admin.clone(),
+                holder.clone(),
+                1000,
+                100,
+                365,
+                PolicyType::Standard,
+            )
+        });
+        env.as_contract(&contract, || {
+            let policy = PolicyContract::get_policy(env.clone(), policy_id);
+            assert_eq!(policy.holder, holder);
+            assert_eq!(policy.coverage_amount, 1000);
+            assert_eq!(PolicyContract::get_stats(env.clone()), 1);
+        });
+    }
+
+    #[test]
+    fn test_admin_can_issue_policy_with_real_auth() {
+        // No blanket mock_all_auths: only the admin address is authorized, and
+        // only for this exact invocation.
+        let env = Env::default();
+        let contract = env.register_contract(None, PolicyContract);
+        let admin = Address::generate(&env);
+        let risk_pool = Address::generate(&env);
+        let holder = Address::generate(&env);
+        env.as_contract(&contract, || {
+            PolicyContract::initialize(env.clone(), admin.clone(), risk_pool);
+        });
+        env.mock_auths(&[MockAuth {
+            address: &admin,
+            invoke: &MockAuthInvoke {
+                contract: &contract,
+                fn_name: "issue_policy",
+                args: (
+                    admin.clone(),
+                    holder.clone(),
+                    1000i128,
+                    100i128,
+                    365u32,
+                    PolicyType::Standard,
+                )
+                    .into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        let client = crate::PolicyContractClient::new(&env, &contract);
+        let policy_id = client.issue_policy(
+            &admin,
+            &holder,
+            &1000,
+            &100,
+            &365,
+            &PolicyType::Standard,
+        );
+        env.as_contract(&contract, || {
+            let policy = PolicyContract::get_policy(env.clone(), policy_id);
+            assert_eq!(policy.holder, holder);
+            assert_eq!(policy.coverage_amount, 1000);
+        });
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_issue_policy_requires_signed_admin() {
+        // Fresh env, no mocks at all: the admin never signed this invocation,
+        // so `caller.require_auth()` must reject it.
+        let env = Env::default();
+        let contract = env.register_contract(None, PolicyContract);
+        let admin = Address::generate(&env);
+        let risk_pool = Address::generate(&env);
+        let holder = Address::generate(&env);
+        env.as_contract(&contract, || {
+            PolicyContract::initialize(env.clone(), admin.clone(), risk_pool);
+            PolicyContract::issue_policy(
+                env.clone(),
+                admin.clone(),
+                holder,
+                1000,
+                100,
+                365,
+                PolicyType::Standard,
+            );
+        });
+    }
+
+    #[test]
+    fn test_admin_can_set_claims_contract_with_real_auth() {
+        let env = Env::default();
+        let contract = env.register_contract(None, PolicyContract);
+        let admin = Address::generate(&env);
+        let risk_pool = Address::generate(&env);
+        let claims = Address::generate(&env);
+        env.as_contract(&contract, || {
+            PolicyContract::initialize(env.clone(), admin.clone(), risk_pool);
+        });
+        env.mock_auths(&[MockAuth {
+            address: &admin,
+            invoke: &MockAuthInvoke {
+                contract: &contract,
+                fn_name: "set_claims_contract",
+                args: (admin.clone(), claims.clone()).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        let client = crate::PolicyContractClient::new(&env, &contract);
+        client.set_claims_contract(&admin, &claims);
+        env.as_contract(&contract, || {
+            let stored: Address = env.storage().instance().get(&DataKey::ClaimsContract).unwrap();
+            assert_eq!(stored, claims);
+        });
+    }
+
+    #[test]
     #[should_panic(expected = "unauthorized")]
     fn test_non_admin_set_claims_contract_rejected() {
         let (env, contract, admin, risk) = setup();
         let attacker = Address::generate(&env);
+        let claims = Address::generate(&env);
         env.as_contract(&contract, || {
             PolicyContract::initialize(env.clone(), admin.clone(), risk);
+            PolicyContract::set_claims_contract(env.clone(), attacker, claims);
         });
+    }
+
+    #[test]
+    fn test_admin_can_set_governance_contract_with_real_auth() {
+        let env = Env::default();
+        let contract = env.register_contract(None, PolicyContract);
+        let admin = Address::generate(&env);
+        let risk_pool = Address::generate(&env);
+        let governance = Address::generate(&env);
         env.as_contract(&contract, || {
-            PolicyContract::set_claims_contract(env.clone(), attacker);
+            PolicyContract::initialize(env.clone(), admin.clone(), risk_pool);
+        });
+        env.mock_auths(&[MockAuth {
+            address: &admin,
+            invoke: &MockAuthInvoke {
+                contract: &contract,
+                fn_name: "set_governance_contract",
+                args: (admin.clone(), governance.clone()).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        let client = crate::PolicyContractClient::new(&env, &contract);
+        client.set_governance_contract(&admin, &governance);
+        env.as_contract(&contract, || {
+            let stored: Address = env
+                .storage()
+                .instance()
+                .get(&DataKey::GovernanceContract)
+                .unwrap();
+            assert_eq!(stored, governance);
         });
     }
 
@@ -409,12 +561,19 @@ mod tests {
     #[should_panic(expected = "unauthorized")]
     fn test_non_admin_issue_policy_rejected() {
         let (env, contract, admin, risk) = setup();
-        env.as_contract(&contract, || {
-            PolicyContract::initialize(env.clone(), admin.clone(), risk);
-        });
+        let attacker = Address::generate(&env);
         let holder = Address::generate(&env);
         env.as_contract(&contract, || {
-            PolicyContract::issue_policy(env.clone(), holder, 1000, 100, 365, PolicyType::Standard);
+            PolicyContract::initialize(env.clone(), admin.clone(), risk);
+            PolicyContract::issue_policy(
+                env.clone(),
+                attacker,
+                holder,
+                1000,
+                100,
+                365,
+                PolicyType::Standard,
+            );
         });
     }
 
@@ -519,10 +678,7 @@ mod tests {
         let governance = Address::generate(&env);
         env.as_contract(&contract, || {
             PolicyContract::initialize(env.clone(), admin.clone(), risk);
-            // issue_policy's Admin gate checks the contract's own address, so
-            // it must hold the Admin role itself.
-            PolicyContract::set_role(env.clone(), contract.clone(), AccessControlRole::Admin);
-            PolicyContract::set_governance_contract(env.clone(), governance.clone());
+            PolicyContract::set_governance_contract(env.clone(), admin.clone(), governance);
         });
 
         let params = PolicyParams {
@@ -535,7 +691,15 @@ mod tests {
 
         let holder = Address::generate(&env);
         env.as_contract(&contract, || {
-            PolicyContract::issue_policy(env.clone(), holder, 600, 100, 365, PolicyType::Standard);
+            PolicyContract::issue_policy(
+                env.clone(),
+                admin.clone(),
+                holder,
+                600,
+                100,
+                365,
+                PolicyType::Standard,
+            );
         });
     }
 }

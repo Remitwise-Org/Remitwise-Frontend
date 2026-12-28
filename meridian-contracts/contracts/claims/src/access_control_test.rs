@@ -46,7 +46,12 @@ mod access_control_tests {
         let claims_addr = Address::generate(&env);
         env.as_contract(&contract, || {
             ClaimsContract::initialize(env.clone(), admin.clone(), policy, risk);
-            ClaimsContract::set_role(env.clone(), claims_addr.clone(), AccessControlRole::Claims);
+            ClaimsContract::set_role(
+                env.clone(),
+                admin.clone(),
+                claims_addr.clone(),
+                AccessControlRole::Claims,
+            );
         });
         env.as_contract(&contract, || {
             assert!(access_control::has_role(
@@ -69,10 +74,33 @@ mod access_control_tests {
         env.as_contract(&contract, || {
             ClaimsContract::initialize(env.clone(), admin.clone(), policy_contract, risk_pool);
         });
-        // Without mock_all_auths, the require_auth() inside set_role
-        // fails because the stored admin hasn't authorized this invocation.
+        // Without any mocked auth, the admin address never signed this
+        // invocation, so `caller.require_auth()` inside set_role must reject it.
         env.as_contract(&contract, || {
-            ClaimsContract::set_role(env.clone(), target, AccessControlRole::Claims);
+            ClaimsContract::set_role(
+                env.clone(),
+                admin.clone(),
+                target,
+                AccessControlRole::Claims,
+            );
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "unauthorized")]
+    fn test_non_admin_caller_cannot_set_role() {
+        let (env, contract, admin, policy, risk) = setup();
+        let attacker = Address::generate(&env);
+        let target = Address::generate(&env);
+        env.as_contract(&contract, || {
+            ClaimsContract::initialize(env.clone(), admin.clone(), policy, risk);
+            // Auth is mocked, but the attacker holds no Admin role.
+            ClaimsContract::set_role(
+                env.clone(),
+                attacker,
+                target,
+                AccessControlRole::Claims,
+            );
         });
     }
 
@@ -80,11 +108,12 @@ mod access_control_tests {
     #[should_panic(expected = "unauthorized")]
     fn test_unauthorized_address_cannot_start_review() {
         let (env, contract, admin, policy, risk) = setup();
+        let attacker = Address::generate(&env);
         env.as_contract(&contract, || {
             ClaimsContract::initialize(env.clone(), admin.clone(), policy, risk);
         });
         env.as_contract(&contract, || {
-            ClaimsContract::start_review(env.clone(), 1);
+            ClaimsContract::start_review(env.clone(), attacker, 1);
         });
     }
 
@@ -92,11 +121,12 @@ mod access_control_tests {
     #[should_panic(expected = "unauthorized")]
     fn test_unauthorized_address_cannot_approve_claim() {
         let (env, contract, admin, policy, risk) = setup();
+        let attacker = Address::generate(&env);
         env.as_contract(&contract, || {
             ClaimsContract::initialize(env.clone(), admin.clone(), policy, risk);
         });
         env.as_contract(&contract, || {
-            ClaimsContract::approve_claim(env.clone(), 1);
+            ClaimsContract::approve_claim(env.clone(), attacker, 1);
         });
     }
 
@@ -104,11 +134,12 @@ mod access_control_tests {
     #[should_panic(expected = "unauthorized")]
     fn test_unauthorized_address_cannot_reject_claim() {
         let (env, contract, admin, policy, risk) = setup();
+        let attacker = Address::generate(&env);
         env.as_contract(&contract, || {
             ClaimsContract::initialize(env.clone(), admin.clone(), policy, risk);
         });
         env.as_contract(&contract, || {
-            ClaimsContract::reject_claim(env.clone(), 1);
+            ClaimsContract::reject_claim(env.clone(), attacker, 1);
         });
     }
 
@@ -116,11 +147,12 @@ mod access_control_tests {
     #[should_panic(expected = "unauthorized")]
     fn test_unauthorized_address_cannot_settle_claim() {
         let (env, contract, admin, policy, risk) = setup();
+        let attacker = Address::generate(&env);
         env.as_contract(&contract, || {
             ClaimsContract::initialize(env.clone(), admin.clone(), policy, risk);
         });
         env.as_contract(&contract, || {
-            ClaimsContract::settle_claim(env.clone(), 1);
+            ClaimsContract::settle_claim(env.clone(), attacker, 1);
         });
     }
 
@@ -130,7 +162,12 @@ mod access_control_tests {
         let claims_addr = Address::generate(&env);
         env.as_contract(&contract, || {
             ClaimsContract::initialize(env.clone(), admin.clone(), policy, risk);
-            ClaimsContract::set_role(env.clone(), claims_addr.clone(), AccessControlRole::Claims);
+            ClaimsContract::set_role(
+                env.clone(),
+                admin.clone(),
+                claims_addr.clone(),
+                AccessControlRole::Claims,
+            );
             assert!(access_control::has_role(
                 &env,
                 &claims_addr,
@@ -195,8 +232,13 @@ mod access_control_tests {
         });
 
         env.as_contract(&contract, || {
-            AdvancedEscrow::set_role(env.clone(), new_admin.clone(), AccessControlRole::Admin)
-                .unwrap();
+            AdvancedEscrow::set_role(
+                env.clone(),
+                admin.clone(),
+                new_admin.clone(),
+                AccessControlRole::Admin,
+            )
+            .unwrap();
         });
 
         env.as_contract(&contract, || {

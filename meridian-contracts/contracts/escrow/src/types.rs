@@ -45,3 +45,17 @@ pub struct MultiSigConfig {
     pub required_signatures: u32,
     pub signers: Vec<Address>,
 }
+
+/// Bundled arguments for `create_escrow_advanced`.
+///
+/// soroban-sdk 20.0.0 rejects contract functions with more than 10
+/// parameters, so the multisig/timelock/nonce arguments travel as one
+/// `#[contracttype]` struct instead of individual parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct CreateEscrowParams {
+    pub participants: Vec<Address>,
+    pub required_signatures: u32,
+    pub release_time_lock: Option<u64>,
+    pub nonce: u64,
+}

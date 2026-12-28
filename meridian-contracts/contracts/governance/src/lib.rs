@@ -1,7 +1,7 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contractimpl, contracttype, Address, Env, IntoVal, String, Symbol, Vec,
+    contract, contractimpl, contracttype, symbol_short, Address, Env, IntoVal, String, Symbol, Vec,
 };
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::events::emit_event_with;
@@ -122,10 +122,11 @@ impl GovernanceContract {
 
     pub fn set_role(
         env: Env,
+        caller: Address,
         addr: Address,
         role: AccessControlRole,
     ) -> Result<(), GovernanceError> {
-        access_control::set_role(&env, &env.current_contract_address(), &addr, role);
+        access_control::set_role(&env, &caller, &addr, role);
         Ok(())
     }
 
@@ -157,7 +158,7 @@ impl GovernanceContract {
             description,
             execution_data,
             creator: creator.clone(),
-            expires_at: env.ledger().timestamp() + get_voting_period(&env),
+            expires_at: env.ledger().timestamp() + voting_period,
             threshold_percentage,
             yes_votes: 0,
             no_votes: 0,
@@ -532,24 +533,32 @@ impl GovernanceContract {
 
             match action {
                 GovernanceAction::ClaimApproval(claim_id) => {
-                    // Call claims contract to approve the claim
+                    // Call claims contract to approve the claim.
+                    // The governance contract address is passed as `caller`; it
+                    // was granted the Governance role in the claims contract via
+                    // `set_governance_contract`.
                     let claims_contract: Address = env
                         .storage()
                         .instance()
                         .get(&DataKey::ClaimsContract)
                         .ok_or(GovernanceError::ClaimsContractNotSet)?;
+                    let gov_addr = env.current_contract_address();
                     let claims_client = ClaimsContractClient::new(&env, &claims_contract);
-                    claims_client.approve_claim(&env, claim_id);
+                    claims_client.approve_claim(&gov_addr, &claim_id);
                 }
                 GovernanceAction::FundAllocation(recipient, amount) => {
-                    // Call risk pool to allocate funds
+                    // Call risk pool to allocate funds.
+                    // The governance contract holds the Governance role in the
+                    // risk pool, registered at pool initialisation or via
+                    // set_role.
                     let risk_pool: Address = env
                         .storage()
                         .instance()
                         .get(&DataKey::RiskPoolContract)
                         .ok_or(GovernanceError::RiskPoolContractNotSet)?;
+                    let gov_addr = env.current_contract_address();
                     let risk_pool_client = RiskPoolContractClient::new(&env, &risk_pool);
-                    risk_pool_client.payout_claim(&env, recipient, amount);
+                    risk_pool_client.payout_claim(&gov_addr, &recipient, &amount);
                 }
                 GovernanceAction::PolicyChange(policy_id, patch) => {
                     // #609: apply the DAO-approved patch through the policy
@@ -568,17 +577,21 @@ impl GovernanceContract {
                 GovernanceAction::Slashing(target, role, amount) => {
                     // #601: end-to-end slashing pipeline.
                     // 1. Slash the target's stake via the slashing contract.
+                    //    Pass the governance contract address as `caller`; it
+                    //    was granted the Governance role in slashing at init.
                     let slashing_contract: Address = env
                         .storage()
                         .instance()
                         .get(&DataKey::SlashingContract)
                         .ok_or(GovernanceError::SlashingContractNotSet)?;
                     let reason = String::from_str(&env, "governance_slash");
+                    let gov_addr = env.current_contract_address();
                     env.invoke_contract::<()>(
                         &slashing_contract,
                         &Symbol::new(&env, "slash_funds"),
                         soroban_sdk::vec![
                             &env,
+                            gov_addr.clone().into_val(&env),
                             target.clone().into_val(&env),
                             role.clone().into_val(&env),
                             reason.into_val(&env),
@@ -586,8 +599,9 @@ impl GovernanceContract {
                         ],
                     );
 
-                    // 2. Route the slashed stake to the risk pool (mirrors the
-                    //    oracle's slash_source -> risk_pool transfer).
+                    // 2. Route the slashed stake to the risk pool.
+                    //    Pass the governance address as `caller`; it must hold
+                    //    the Governance role in the risk pool too.
                     let risk_pool: Address = env
                         .storage()
                         .instance()
@@ -598,6 +612,7 @@ impl GovernanceContract {
                         &Symbol::new(&env, "absorb_slash"),
                         soroban_sdk::vec![
                             &env,
+                            gov_addr.clone().into_val(&env),
                             target.clone().into_val(&env),
                             amount.into_val(&env),
                         ],
@@ -869,13 +884,12 @@ mod slashing_pipeline_tests {
             &policy,
         );
 
-        // The role checks in slash_funds / absorb_slash gate on the callee
-        // contract's own address holding the Governance role, and
-        // add_slashable_role gates on Admin. Grant both to the contracts.
-        slashing.set_role(&slash_id, &AccessControlRole::Admin);
-        slashing.set_role(&slash_id, &AccessControlRole::Governance);
-        slashing.add_slashable_role(&role);
-        pool.set_role(&pool_id, &AccessControlRole::Governance);
+        // Cross-contract callers are now real addresses: governance passes its
+        // own address as `caller` when executing proposals. Grant the
+        // governance contract the roles it needs in the callee contracts
+        // (slashing already seeds Governance at initialize).
+        slashing.add_slashable_role(&admin, &role);
+        pool.set_role(&admin, &gov_id, &AccessControlRole::Governance);
 
         // Target stakes into the pool so there is something to slash.
         pool.deposit_liquidity(&target, &INITIAL_STAKE);
@@ -996,7 +1010,6 @@ mod policy_change_pipeline_tests {
     use super::{GovernanceContract, GovernanceContractClient};
     use soroban_sdk::testutils::{Address as _, Ledger as _};
     use soroban_sdk::{Address, Env};
-    use stellar_insured_lib::access_control::AccessControlRole;
     use stellar_insured_lib::{PolicyPatch, PolicyStatus, PolicyType, StatusPatch};
     use stellar_insured_policy::{PolicyContract, PolicyContractClient};
 
@@ -1047,11 +1060,9 @@ mod policy_change_pipeline_tests {
         let policy = PolicyContractClient::new(&env, &policy_id);
 
         policy.initialize(&admin, &risk_pool);
-        // `issue_policy` / `set_governance_contract` gate on the *policy
-        // contract's own address* holding Admin (mirrors the slashing/risk_pool
-        // self-role pattern used by execute_slashing's Governance-role gate).
-        policy.set_role(&policy_id, &AccessControlRole::Admin);
-        policy.set_governance_contract(&gov_id);
+        // The admin registers the governance contract address as the trusted
+        // caller for DAO-driven policy updates, and issues the seed policy.
+        policy.set_governance_contract(&admin, &gov_id);
 
         gov.initialize(
             &admin,
@@ -1063,8 +1074,14 @@ mod policy_change_pipeline_tests {
             &policy_id,
         );
 
-        let policy_record_id =
-            policy.issue_policy(&holder, &1000, &100, &365, &PolicyType::Standard);
+        let policy_record_id = policy.issue_policy(
+            &admin,
+            &holder,
+            &1000,
+            &100,
+            &365,
+            &PolicyType::Standard,
+        );
 
         Harness {
             env,

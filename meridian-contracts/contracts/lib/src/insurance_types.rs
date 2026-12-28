@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, String, Symbol, Vec};
+use soroban_sdk::{contracttype, Address, String, Symbol};
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,7 +58,6 @@ pub struct PoolStats {
     pub total_capital: i128,
     pub available_capital: i128,
     pub total_claims_paid: i128,
-    pub provider_count: u32,
 }
 
 #[contracttype]
