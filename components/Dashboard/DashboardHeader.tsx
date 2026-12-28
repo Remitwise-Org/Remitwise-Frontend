@@ -6,6 +6,7 @@ import { useWhatsNew } from "@/lib/context/WhatsNewContext";
 import WhatsNewBadge from "@/components/Dashboard/WhatsNewBadge";
 import { usePrefersReducedMotion } from "@/lib/hooks/usePrefersReducedMotion";
 
+
 const DashboardHeader = () => {
   const { toggle } = useWhatsNew();
   const prefersReducedMotion = usePrefersReducedMotion();
