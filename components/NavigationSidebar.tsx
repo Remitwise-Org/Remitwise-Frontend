@@ -24,7 +24,7 @@ const NAV_ITEMS = [
 ];
 
 export default function NavigationSidebar({ isOpen, onClose }: NavigationSidebarProps) {
-  const pathname = usePathname();
+  const pathname = usePathname() ?? "";
   const firstFocusableRef = useRef<HTMLAnchorElement>(null);
 
   // Focus trap when sidebar is open
@@ -66,7 +66,7 @@ export default function NavigationSidebar({ isOpen, onClose }: NavigationSidebar
       )}
 
       {/* Sidebar */}
-      <aside
+      <nav
         ref={sidebarRef}
         className={`
           fixed top-0 left-0 h-full w-64 bg-[var(--color-bg2)] border-r border-gray-800
@@ -76,29 +76,29 @@ export default function NavigationSidebar({ isOpen, onClose }: NavigationSidebar
           focus:outline-none
         `}
         aria-label="Main navigation"
-        role="navigation"
         aria-expanded={isOpen}
         aria-hidden={!isOpen}
         tabIndex={-1}
       >
-        <nav className="flex flex-col h-full" role="menu" aria-label="Navigation menu">
+        <div className="flex flex-col h-full">
           {/* Header with close button */}
           <div className="flex items-center justify-between p-4 border-b border-gray-800 lg:hidden">
             <span className="text-lg font-semibold text-white">Menu</span>
             <button
               onClick={onClose}
+              tabIndex={isOpen ? 0 : -1}
               className="p-2 rounded-md text-gray-400 hover:text-white hover:bg-gray-800 focus:outline-none focus:ring-2 focus:ring-[var(--accent)] focus:ring-offset-2 focus:ring-offset-[var(--color-bg2)]"
               aria-label="Close navigation menu"
               data-testid="sidebar-close-btn"
             >
-              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
           </div>
 
           {/* Nav items */}
-          <ul className="flex-1 overflow-y-auto py-4 space-y-1" role="none">
+          <ul className="flex-1 overflow-y-auto py-4 space-y-1" role="menu" aria-label="Navigation menu">
             {NAV_ITEMS.map((item, index) => {
               const isActive = pathname === item.href || pathname.startsWith(`${item.href}/`);
               return (
@@ -133,8 +133,8 @@ export default function NavigationSidebar({ isOpen, onClose }: NavigationSidebar
               Press <kbd className="px-1 py-0.5 bg-gray-800 rounded text-gray-300">Esc</kbd> to close
             </p>
           </div>
-        </nav>
-      </aside>
+        </div>
+      </nav>
     </>
   );
 }

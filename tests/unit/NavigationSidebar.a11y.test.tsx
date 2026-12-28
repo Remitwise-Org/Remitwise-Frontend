@@ -3,6 +3,10 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { axe, toHaveNoViolations } from "jest-axe";
 import NavigationSidebar from "@/components/NavigationSidebar";
 
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/dashboard",
+}));
+
 expect.extend(toHaveNoViolations);
 
 describe("NavigationSidebar Accessibility", () => {
@@ -33,17 +37,17 @@ describe("NavigationSidebar Accessibility", () => {
   it("traps focus within the sidebar when open", async () => {
     render(<NavigationSidebar isOpen={true} onClose={mockOnClose} />);
 
-    const firstLink = screen.getAllByRole("menuitem")[0];
+    const firstFocusable = screen.getByRole("button", { name: "Close navigation menu" });
     const lastLink = screen.getAllByRole("menuitem").slice(-1)[0];
 
-    // Tab from last element should wrap to first
+    // Tab from last element should wrap to first focusable element
     lastLink.focus();
     fireEvent.keyDown(lastLink, { key: "Tab" });
-    await waitFor(() => expect(document.activeElement).toBe(firstLink));
+    await waitFor(() => expect(document.activeElement).toBe(firstFocusable));
 
-    // Shift+Tab from first should wrap to last
-    firstLink.focus();
-    fireEvent.keyDown(firstLink, { key: "Tab", shiftKey: true });
+    // Shift+Tab from first focusable element should wrap to last
+    firstFocusable.focus();
+    fireEvent.keyDown(firstFocusable, { key: "Tab", shiftKey: true });
     await waitFor(() => expect(document.activeElement).toBe(lastLink));
   });
 
@@ -114,7 +118,10 @@ describe("NavigationSidebar Accessibility", () => {
   it("hides focusable elements when closed via tabIndex", () => {
     render(<NavigationSidebar isOpen={false} onClose={mockOnClose} />);
 
-    const items = screen.getAllByRole("menuitem");
+    const closeBtn = screen.getByTestId("sidebar-close-btn");
+    expect(closeBtn).toHaveAttribute("tabIndex", "-1");
+
+    const items = screen.getAllByRole("menuitem", { hidden: true });
     items.forEach((item) => {
       expect(item).toHaveAttribute("tabIndex", "-1");
     });
