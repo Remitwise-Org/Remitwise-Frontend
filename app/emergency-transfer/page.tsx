@@ -16,10 +16,11 @@ import {
   DollarSign,
   ArrowRight,
   Shield,
+  Copy,
 } from "lucide-react";
-import TransactionSuccessReceipt from "@/components/TransactionSuccessReceipt";
 import PageHeadingLink from "@/components/PageHeadingLink";
 import { useSeo } from "@/lib/hooks/useSeo";
+import { apiClient } from "@/lib/client/apiClient";
 
 /**
  * Emergency Transfer – full-page flow.
@@ -37,23 +38,6 @@ import { useSeo } from "@/lib/hooks/useSeo";
  */
 
 type Step = "recipient" | "amount" | "review" | "confirm";
-
-interface ReceiptData {
-  hash: string;
-  amount: number;
-  currency: string;
-  recipientName: string;
-  recipientAddress: string;
-  date: string;
-  fee: number;
-  speed: "emergency" | "regular";
-  splits: {
-    spending: number;
-    savings: number;
-    bills: number;
-    insurance: number;
-  };
-}
 
 const STEP_LABELS: Record<Step, string> = {
   recipient: "Recipient",
@@ -79,10 +63,10 @@ export default function EmergencyTransferPage() {
   const [speed, setSpeed] = useState<"emergency" | "regular">("emergency");
   const [confirmedUrgent, setConfirmedUrgent] = useState(false);
   const [confirmedFee, setConfirmedFee] = useState(false);
-  const [isSubmitted, setIsSubmitted] = useState(false);
-  const [transactionData, setTransactionData] = useState<ReceiptData | null>(
-    null,
-  );
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [policyError, setPolicyError] = useState<string | null>(null);
+  const [preparedXdr, setPreparedXdr] = useState<string | null>(null);
+  const idempotencyKeyRef = useRef<string | null>(null);
   const { toast } = useToast();
 
   const stepHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -116,43 +100,88 @@ export default function EmergencyTransferPage() {
     setStep("confirm");
   };
 
-  const handleFinalConfirm = () => {
-    const mockData: ReceiptData = {
-      hash:
-        "GCF27P3Q" +
-        Math.random().toString(36).substring(2, 15).toUpperCase(),
-      amount,
-      currency,
-      recipientName,
-      recipientAddress,
-      date: new Date().toLocaleString(),
-      fee: priorityFee,
-      speed,
-      splits: {
-        spending: amount * 0.5,
-        savings: amount * 0.3,
-        bills: amount * 0.15,
-        insurance: amount * 0.05,
-      },
-    };
+  const handleFinalConfirm = async () => {
+    setPolicyError(null);
+    setIsSubmitting(true);
 
-    setTransactionData(mockData);
-    setIsSubmitted(true);
-    toast({
-      variant: "success",
-      title: "Emergency transfer submitted",
-      description: `Successfully sent ${amount} ${currency} to ${recipientName}. Funds will arrive in ${speed === "emergency" ? "2–5 minutes" : "30–60 minutes"}.`,
-    });
+    try {
+      const idempotencyKey =
+        idempotencyKeyRef.current ?? crypto.randomUUID();
+      idempotencyKeyRef.current = idempotencyKey;
+
+      const response = await apiClient.post(
+        "/api/v1/remittance/emergency/build",
+        {
+          idempotencyKey,
+          body: JSON.stringify({
+            destinationAccount: normalizeStellarAddress(recipientAddress),
+            amount: String(amount),
+            assetCode: currency,
+            emergency: speed === "emergency",
+          }),
+        },
+      );
+
+      if (response === null) return;
+
+      if (!response.ok) {
+        if (response.status === 400) {
+          const data: unknown = await response.json();
+          const message =
+            data &&
+            typeof data === "object" &&
+            "message" in data &&
+            typeof data.message === "string"
+              ? data.message
+              : "This transfer does not meet the emergency transfer policy.";
+          setPolicyError(
+            message,
+          );
+          return;
+        }
+
+        toast({
+          variant: "error",
+          title: "Unable to prepare transfer",
+          description: "Please try again.",
+        });
+        return;
+      }
+
+      const data: unknown = await response.json();
+      if (
+        !data ||
+        typeof data !== "object" ||
+        !("xdr" in data) ||
+        typeof data.xdr !== "string" ||
+        !data.xdr
+      ) {
+        toast({
+          variant: "error",
+          title: "Unable to prepare transfer",
+          description: "Please try again.",
+        });
+        return;
+      }
+
+      setPreparedXdr(data.xdr);
+    } catch {
+      toast({
+        variant: "error",
+        title: "Unable to prepare transfer",
+        description: "Please try again.",
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  if (isSubmitted && transactionData) {
-    return (
-      <TransactionSuccessReceipt
-        {...transactionData}
-        onClose={() => setIsSubmitted(false)}
-      />
-    );
-  }
+  const handleBackFromConfirm = () => {
+    setPreparedXdr(null);
+    setPolicyError(null);
+    idempotencyKeyRef.current = null;
+    setStep("review");
+  };
 
   return (
     <div className="min-h-screen bg-[#141414]">
@@ -692,27 +721,86 @@ export default function EmergencyTransferPage() {
                 </label>
               </div>
 
+              {policyError && (
+                <p
+                  role="alert"
+                  className="mt-4 rounded-2xl border border-red-500/30 bg-red-500/5 p-3 text-sm text-red-400"
+                >
+                  {policyError}
+                </p>
+              )}
+
+              {preparedXdr && (
+                <div className="mt-6 rounded-2xl border border-white/10 bg-black/30 p-4">
+                  <h3 className="text-lg font-semibold text-white">
+                    Unsigned transaction ready to sign
+                  </h3>
+                  <p className="mt-2 text-sm text-zinc-400">
+                    This transaction has not been signed or submitted. Copy the
+                    XDR to sign it with a compatible Stellar wallet.
+                  </p>
+                  <textarea
+                    aria-label="Unsigned transaction XDR"
+                    readOnly
+                    value={preparedXdr}
+                    className="mt-4 h-32 w-full resize-y rounded-lg border border-white/10 bg-black p-3 font-mono text-xs text-gray-300"
+                  />
+                  <div className="mt-3 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(preparedXdr);
+                          toast({
+                            variant: "success",
+                            title: "Transaction XDR copied",
+                          });
+                        } catch {
+                          toast({
+                            variant: "error",
+                            title: "Unable to copy transaction XDR",
+                            description: "Please copy the XDR manually.",
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 rounded-lg border border-white/20 px-4 py-2 text-sm font-semibold text-white"
+                    >
+                      <Copy className="h-4 w-4" aria-hidden="true" />
+                      Copy XDR
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="flex gap-3 mt-6">
                 <button
-                  onClick={() => setStep("review")}
+                  onClick={handleBackFromConfirm}
+                  disabled={isSubmitting}
                   className="flex-1 rounded-2xl border border-white/10 bg-[#161616] px-6 py-3 font-semibold text-white transition hover:bg-[#202020] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
                 >
                   Back
                 </button>
-                <button
-                  onClick={handleFinalConfirm}
-                  disabled={!confirmedUrgent || !confirmedFee}
-                  data-testid={CTA_TEST_IDS.flow.emergencyTransferConfirmPrimary}
-                  aria-label={
-                    !confirmedUrgent || !confirmedFee
-                      ? "Please confirm both checkboxes to submit"
-                      : `Submit emergency transfer of ${total.toLocaleString(undefined, { minimumFractionDigits: 2 })} USDC to ${recipientName}`
-                  }
-                  className="flex-1 flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-red-600 to-red-700 px-6 py-3 font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
-                >
-                  Submit Transfer
-                  <Zap className="w-4 h-4" aria-hidden="true" />
-                </button>
+                {!preparedXdr && (
+                  <button
+                    onClick={handleFinalConfirm}
+                    disabled={!confirmedUrgent || !confirmedFee || isSubmitting}
+                    aria-busy={isSubmitting}
+                    data-testid={CTA_TEST_IDS.flow.emergencyTransferConfirmPrimary}
+                    aria-label={
+                      !confirmedUrgent || !confirmedFee
+                        ? "Please confirm both checkboxes to submit"
+                        : isSubmitting
+                          ? "Preparing emergency transfer"
+                          : `Submit emergency transfer of ${total.toLocaleString(undefined, { minimumFractionDigits: 2 })} USDC to ${recipientName}`
+                    }
+                    className="flex-1 flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-b from-red-600 to-red-700 px-6 py-3 font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+                  >
+                    {isSubmitting ? "Preparing..." : "Submit Transfer"}
+                    {!isSubmitting && (
+                      <Zap className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                )}
               </div>
             </section>
           )}
