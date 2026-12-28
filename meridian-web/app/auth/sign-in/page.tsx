@@ -1,9 +1,11 @@
 'use client'
 
-import { useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { AlertCircle } from 'lucide-react'
+import { useFormContext, type FieldPath, type FieldValues } from 'react-hook-form'
+import { toast } from 'sonner'
 
 import { AuthShell } from '@/components/auth/auth-shell'
 import { FormInput } from '@/components/form/FormInput'
@@ -11,6 +13,7 @@ import { FormWrapper } from '@/components/form/FormWrapper'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { readApiError } from '@/lib/auth/client-response'
 import { SignInSchema, type SignInDto } from '@/lib/validations/auth'
 
 const DEFAULT_VALUES: SignInDto = { email: '', password: '' }
@@ -28,13 +31,13 @@ function getSafeRedirect(raw: string | null): string {
   }
 }
 
-/** Human-readable messages keyed by HTTP status. */
-function getErrorMessage(status: number, serverMessage?: string): string {
+/** Human-readable fallback messages keyed by HTTP status. */
+function getFallbackErrorMessage(status: number): string {
   switch (status) {
     case 401:
       return 'Incorrect email or password. Please try again.'
     case 422:
-      return serverMessage ?? 'The submitted data is invalid. Check your details and try again.'
+      return 'The submitted data is invalid. Check your details and try again.'
     case 429:
       return 'Too many sign-in attempts. Please wait a moment and try again.'
     case 500:
@@ -42,18 +45,36 @@ function getErrorMessage(status: number, serverMessage?: string): string {
     case 503:
       return 'A server error occurred. Please try again in a few seconds.'
     default:
-      return serverMessage ?? 'Sign-in failed. Please try again.'
+      return 'Sign-in failed. Please try again.'
   }
 }
 
-export default function SignInPage() {
+function FieldErrorSync<TFieldValues extends FieldValues>({
+  fieldErrors,
+}: {
+  fieldErrors: Record<string, string> | null
+}) {
+  const { setError } = useFormContext<TFieldValues>()
+
+  useEffect(() => {
+    if (!fieldErrors) return
+    for (const [field, message] of Object.entries(fieldErrors)) {
+      setError(field as FieldPath<TFieldValues>, { type: 'server', message })
+    }
+  }, [fieldErrors, setError])
+
+  return null
+}
+
+function SignInContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const [authError, setAuthError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string> | null>(null)
 
   async function handleSignIn(data: SignInDto) {
-    // Clear any previous error before a new attempt
     setAuthError(null)
+    setFieldErrors(null)
 
     let res: Response
     try {
@@ -68,17 +89,13 @@ export default function SignInPage() {
     }
 
     if (!res.ok) {
-      let body: { message?: string } = {}
-      try {
-        body = (await res.json()) as { message?: string }
-      } catch {
-        // non-JSON body — fall through with empty object
-      }
-      setAuthError(getErrorMessage(res.status, body.message))
+      const parsed = await readApiError(res, getFallbackErrorMessage(res.status))
+      setAuthError(parsed.error)
+      setFieldErrors(parsed.fieldErrors ?? null)
       return
     }
 
-    // Success — navigate to the preserved redirect destination (or home)
+    toast.success('Signed in successfully!')
     const redirectTo = getSafeRedirect(searchParams.get('redirectTo'))
     router.push(redirectTo)
   }
@@ -110,7 +127,6 @@ export default function SignInPage() {
         </div>
       }
     >
-      {/* Inline error banner — shown for server/auth errors only */}
       {authError && (
         <Alert variant="destructive" role="alert" aria-live="assertive" className="mb-4">
           <AlertCircle className="size-4" aria-hidden="true" />
@@ -127,6 +143,8 @@ export default function SignInPage() {
       >
         {({ formState: { isSubmitting, isValid } }) => (
           <>
+            <FieldErrorSync<SignInDto> fieldErrors={fieldErrors} />
+
             <FormInput<SignInDto>
               name="email"
               label="Email"
@@ -165,5 +183,13 @@ export default function SignInPage() {
         )}
       </FormWrapper>
     </AuthShell>
+  )
+}
+
+export default function SignInPage() {
+  return (
+    <Suspense fallback={null}>
+      <SignInContent />
+    </Suspense>
   )
 }

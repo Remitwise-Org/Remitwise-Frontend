@@ -1,14 +1,19 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { AlertCircle } from 'lucide-react'
+import { useFormContext, type FieldPath, type FieldValues } from 'react-hook-form'
 import { toast } from 'sonner'
 
 import { AuthShell } from '@/components/auth/auth-shell'
 import { FormInput } from '@/components/form/FormInput'
 import { FormWrapper } from '@/components/form/FormWrapper'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { readApiError } from '@/lib/auth/client-response'
 import { RegisterSchema, type RegisterDto } from '@/lib/validations/auth'
 
 const DEFAULT_VALUES: RegisterDto = {
@@ -17,22 +22,54 @@ const DEFAULT_VALUES: RegisterDto = {
   confirmPassword: '',
 }
 
+function FieldErrorSync<TFieldValues extends FieldValues>({
+  fieldErrors,
+}: {
+  fieldErrors: Record<string, string> | null
+}) {
+  const { setError } = useFormContext<TFieldValues>()
+
+  useEffect(() => {
+    if (!fieldErrors) return
+    for (const [field, message] of Object.entries(fieldErrors)) {
+      setError(field as FieldPath<TFieldValues>, { type: 'server', message })
+    }
+  }, [fieldErrors, setError])
+
+  return null
+}
+
 export default function RegisterPage() {
   const router = useRouter()
+  const [authError, setAuthError] = useState<string | null>(null)
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string> | null>(null)
 
   async function handleRegister(data: RegisterDto) {
-    const res = await fetch('/api/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: data.email,
-        password: data.password,
-      }),
-    })
+    setAuthError(null)
+    setFieldErrors(null)
+
+    let res: Response
+    try {
+      res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: data.email,
+          password: data.password,
+        }),
+      })
+    } catch {
+      const message = 'Unable to reach the server. Check your connection and try again.'
+      setAuthError(message)
+      toast.error(message)
+      return
+    }
 
     if (!res.ok) {
-      const body = (await res.json()) as { message?: string }
-      toast.error(body?.message ?? 'Registration failed. Please try again.')
+      const parsed = await readApiError(res, 'Registration failed. Please try again.')
+      setAuthError(parsed.error)
+      setFieldErrors(parsed.fieldErrors ?? null)
+      toast.error(parsed.error)
       return
     }
 
@@ -53,6 +90,14 @@ export default function RegisterPage() {
         </p>
       }
     >
+      {authError && (
+        <Alert variant="destructive" role="alert" aria-live="assertive" className="mb-4">
+          <AlertCircle className="size-4" aria-hidden="true" />
+          <AlertTitle>Registration failed</AlertTitle>
+          <AlertDescription>{authError}</AlertDescription>
+        </Alert>
+      )}
+
       <FormWrapper
         schema={RegisterSchema}
         defaultValues={DEFAULT_VALUES}
@@ -61,6 +106,8 @@ export default function RegisterPage() {
       >
         {({ formState: { isSubmitting, isValid } }) => (
           <>
+            <FieldErrorSync<RegisterDto> fieldErrors={fieldErrors} />
+
             <FormInput<RegisterDto>
               name="email"
               label="Email"
