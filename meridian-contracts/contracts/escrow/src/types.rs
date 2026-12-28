@@ -45,3 +45,12 @@ pub struct MultiSigConfig {
     pub required_signatures: u32,
     pub signers: Vec<Address>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[contracttype]
+pub struct EscrowAccounts {
+    pub depositor: Address,
+    pub beneficiary: Address,
+    pub fee_recipient: Address,
+    pub token: Address,
+}

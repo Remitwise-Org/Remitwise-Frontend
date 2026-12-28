@@ -83,12 +83,10 @@ pub fn reduce_mod_bn254(bytes: &[u8; 32]) -> [u8; 32] {
 /// Interpret 32 little-endian bytes as four little-endian u64 limbs.
 fn limbs_from_bytes_le(bytes: &[u8; 32]) -> [u64; 4] {
     let mut limbs = [0u64; 4];
-    for (i, limb) in limbs.iter_mut().enumerate() {
-        let mut acc = 0u64;
-        for j in 0..8 {
-            acc |= (bytes[i * 8 + j] as u64) << (8 * j);
-        }
-        *limb = acc;
+    for (limb, chunk) in limbs.iter_mut().zip(bytes.chunks_exact(8)) {
+        let mut buf = [0u8; 8];
+        buf.copy_from_slice(chunk);
+        *limb = u64::from_le_bytes(buf);
     }
     limbs
 }
@@ -96,10 +94,8 @@ fn limbs_from_bytes_le(bytes: &[u8; 32]) -> [u64; 4] {
 /// Serialize four little-endian u64 limbs back into 32 little-endian bytes.
 fn limbs_to_bytes_le(limbs: &[u64; 4]) -> [u8; 32] {
     let mut out = [0u8; 32];
-    for (i, limb) in limbs.iter().enumerate() {
-        for j in 0..8 {
-            out[i * 8 + j] = ((limb >> (8 * j)) & 0xff) as u8;
-        }
+    for (chunk, limb) in out.chunks_exact_mut(8).zip(limbs.iter()) {
+        chunk.copy_from_slice(&limb.to_le_bytes());
     }
     out
 }
@@ -142,7 +138,7 @@ pub fn validate_proof_payload(payload: &[u8]) -> bool {
 pub fn validate_public_inputs(inputs: &[[u8; 32]]) -> bool {
     !inputs.is_empty()
         && inputs.len() <= MAX_PUBLIC_INPUTS
-        && inputs.iter().all(|input| is_canonical_field_element(input))
+        && inputs.iter().all(is_canonical_field_element)
 }
 
 #[cfg(test)]

@@ -1,13 +1,18 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
+#![allow(clippy::too_many_arguments)]
 
 use soroban_sdk::{
-    contract, contractimpl, contracttype, Address, Env, IntoVal, String, Symbol, Vec,
+    contract, contractimpl, contracttype, symbol_short, Address, Env, IntoVal, String, Symbol, Vec,
 };
+use stellar_insured_claims::ClaimsContractClient;
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::events::emit_event_with;
+use stellar_insured_lib::math::{
+    checked_add_i128, checked_add_u64, checked_inc_u64, checked_mul_div, require_positive_i128,
+};
 use stellar_insured_lib::state_root::get_state_root;
 use stellar_insured_lib::{GovernanceAction, GovernanceError, PolicyPatch, Proposal};
-use stellar_insured_claims::ClaimsContractClient;
 use stellar_insured_risk_pool::RiskPoolContractClient;
 
 #[contracttype]
@@ -45,13 +50,6 @@ pub struct ProposalStats {
 }
 
 // --- Storage helpers (#378: data access abstraction) ---
-
-fn get_voting_period(env: &Env) -> u64 {
-    env.storage()
-        .instance()
-        .get(&DataKey::VotingPeriod)
-        .unwrap()
-}
 
 fn get_proposal_counter(env: &Env) -> u64 {
     env.storage()
@@ -139,17 +137,16 @@ impl GovernanceContract {
     ) -> Result<u64, GovernanceError> {
         creator.require_auth();
 
-        let mut counter = get_proposal_counter(&env);
-        counter += 1;
-        env.storage()
-            .instance()
-            .set(&DataKey::ProposalCounter, &counter);
-
         let voting_period: u64 = env
             .storage()
             .instance()
             .get(&DataKey::VotingPeriod)
             .ok_or(GovernanceError::NotInitialized)?;
+        let expires_at = checked_add_u64(env.ledger().timestamp(), voting_period)?;
+        let counter = checked_inc_u64(get_proposal_counter(&env))?;
+        env.storage()
+            .instance()
+            .set(&DataKey::ProposalCounter, &counter);
 
         let proposal = Proposal {
             id: counter,
@@ -157,7 +154,7 @@ impl GovernanceContract {
             description,
             execution_data,
             creator: creator.clone(),
-            expires_at: env.ledger().timestamp() + get_voting_period(&env),
+            expires_at,
             threshold_percentage,
             yes_votes: 0,
             no_votes: 0,
@@ -187,12 +184,18 @@ impl GovernanceContract {
         threshold: u32,
     ) -> Result<u64, GovernanceError> {
         creator.require_auth();
+        require_positive_i128(amount)?;
 
         let title = String::from_str(&env, "Slashing Proposal");
         let execution_data = String::from_str(&env, "slash_call");
 
-        let mut counter = get_proposal_counter(&env);
-        counter += 1;
+        let voting_period: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::VotingPeriod)
+            .ok_or(GovernanceError::NotInitialized)?;
+        let expires_at = checked_add_u64(env.ledger().timestamp(), voting_period)?;
+        let counter = checked_inc_u64(get_proposal_counter(&env))?;
         env.storage()
             .instance()
             .set(&DataKey::ProposalCounter, &counter);
@@ -203,7 +206,7 @@ impl GovernanceContract {
             description: reason,
             execution_data,
             creator: creator.clone(),
-            expires_at: env.ledger().timestamp() + get_voting_period(&env),
+            expires_at,
             threshold_percentage: threshold,
             yes_votes: 0,
             no_votes: 0,
@@ -242,17 +245,16 @@ impl GovernanceContract {
         let description = String::from_str(&env, "DAO vote required for claim approval");
         let execution_data = String::from_str(&env, "approve_claim");
 
-        let mut counter = get_proposal_counter(&env);
-        counter += 1;
-        env.storage()
-            .instance()
-            .set(&DataKey::ProposalCounter, &counter);
-
         let voting_period: u64 = env
             .storage()
             .instance()
             .get(&DataKey::VotingPeriod)
             .ok_or(GovernanceError::NotInitialized)?;
+        let expires_at = checked_add_u64(env.ledger().timestamp(), voting_period)?;
+        let counter = checked_inc_u64(get_proposal_counter(&env))?;
+        env.storage()
+            .instance()
+            .set(&DataKey::ProposalCounter, &counter);
 
         let proposal = Proposal {
             id: counter,
@@ -260,7 +262,7 @@ impl GovernanceContract {
             description,
             execution_data,
             creator: creator.clone(),
-            expires_at: env.ledger().timestamp() + voting_period,
+            expires_at,
             threshold_percentage: threshold,
             yes_votes: 0,
             no_votes: 0,
@@ -295,22 +297,22 @@ impl GovernanceContract {
         threshold: u32,
     ) -> Result<u64, GovernanceError> {
         creator.require_auth();
+        require_positive_i128(amount)?;
 
         let title = String::from_str(&env, "Fund Allocation Proposal");
         let description = String::from_str(&env, "DAO vote required for fund allocation");
         let execution_data = String::from_str(&env, "allocate_funds");
-
-        let mut counter = get_proposal_counter(&env);
-        counter += 1;
-        env.storage()
-            .instance()
-            .set(&DataKey::ProposalCounter, &counter);
 
         let voting_period: u64 = env
             .storage()
             .instance()
             .get(&DataKey::VotingPeriod)
             .ok_or(GovernanceError::NotInitialized)?;
+        let expires_at = checked_add_u64(env.ledger().timestamp(), voting_period)?;
+        let counter = checked_inc_u64(get_proposal_counter(&env))?;
+        env.storage()
+            .instance()
+            .set(&DataKey::ProposalCounter, &counter);
 
         let proposal = Proposal {
             id: counter,
@@ -318,7 +320,7 @@ impl GovernanceContract {
             description,
             execution_data,
             creator: creator.clone(),
-            expires_at: env.ledger().timestamp() + voting_period,
+            expires_at,
             threshold_percentage: threshold,
             yes_votes: 0,
             no_votes: 0,
@@ -358,17 +360,16 @@ impl GovernanceContract {
         let description = String::from_str(&env, "DAO vote required for policy parameter change");
         let execution_data = String::from_str(&env, "policy_change");
 
-        let mut counter = get_proposal_counter(&env);
-        counter += 1;
-        env.storage()
-            .instance()
-            .set(&DataKey::ProposalCounter, &counter);
-
         let voting_period: u64 = env
             .storage()
             .instance()
             .get(&DataKey::VotingPeriod)
             .ok_or(GovernanceError::NotInitialized)?;
+        let expires_at = checked_add_u64(env.ledger().timestamp(), voting_period)?;
+        let counter = checked_inc_u64(get_proposal_counter(&env))?;
+        env.storage()
+            .instance()
+            .set(&DataKey::ProposalCounter, &counter);
 
         let proposal = Proposal {
             id: counter,
@@ -376,7 +377,7 @@ impl GovernanceContract {
             description,
             execution_data,
             creator: creator.clone(),
-            expires_at: env.ledger().timestamp() + voting_period,
+            expires_at,
             threshold_percentage: threshold,
             yes_votes: 0,
             no_votes: 0,
@@ -415,8 +416,13 @@ impl GovernanceContract {
             return Err(GovernanceError::InvalidPauseDuration);
         }
 
-        let mut counter = get_proposal_counter(&env);
-        counter += 1;
+        let voting_period: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::VotingPeriod)
+            .ok_or(GovernanceError::NotInitialized)?;
+        let expires_at = checked_add_u64(env.ledger().timestamp(), voting_period)?;
+        let counter = checked_inc_u64(get_proposal_counter(&env))?;
         env.storage()
             .instance()
             .set(&DataKey::ProposalCounter, &counter);
@@ -427,7 +433,7 @@ impl GovernanceContract {
             description: String::from_str(&env, "Governance-scheduled contract pause"),
             execution_data: String::from_str(&env, "pause_contract"),
             creator,
-            expires_at: env.ledger().timestamp() + get_voting_period(&env),
+            expires_at,
             threshold_percentage: threshold,
             yes_votes: 0,
             no_votes: 0,
@@ -456,6 +462,7 @@ impl GovernanceContract {
         is_yes: bool,
     ) -> Result<(), GovernanceError> {
         voter.require_auth();
+        require_positive_i128(weight).map_err(|_| GovernanceError::InvalidVoteWeight)?;
 
         let mut proposal = get_proposal_inner(&env, proposal_id);
 
@@ -469,9 +476,9 @@ impl GovernanceContract {
         }
 
         if is_yes {
-            proposal.yes_votes += weight;
+            proposal.yes_votes = checked_add_i128(proposal.yes_votes, weight)?;
         } else {
-            proposal.no_votes += weight;
+            proposal.no_votes = checked_add_i128(proposal.no_votes, weight)?;
         }
 
         let record = VoteRecord {
@@ -518,10 +525,12 @@ impl GovernanceContract {
             return Err(GovernanceError::AlreadyExecuted);
         }
 
-        let total_votes = proposal.yes_votes + proposal.no_votes;
-        if total_votes == 0
-            || (proposal.yes_votes * 100 / total_votes) < proposal.threshold_percentage as i128
-        {
+        let total_votes = checked_add_i128(proposal.yes_votes, proposal.no_votes)?;
+        if total_votes == 0 {
+            return Err(GovernanceError::ThresholdNotMet);
+        }
+        let yes_percentage = checked_mul_div(proposal.yes_votes, 100, total_votes)?;
+        if yes_percentage < i128::from(proposal.threshold_percentage) {
             return Err(GovernanceError::ThresholdNotMet);
         }
 
@@ -539,7 +548,7 @@ impl GovernanceContract {
                         .get(&DataKey::ClaimsContract)
                         .ok_or(GovernanceError::ClaimsContractNotSet)?;
                     let claims_client = ClaimsContractClient::new(&env, &claims_contract);
-                    claims_client.approve_claim(&env, claim_id);
+                    claims_client.approve_claim(&claim_id);
                 }
                 GovernanceAction::FundAllocation(recipient, amount) => {
                     // Call risk pool to allocate funds
@@ -549,7 +558,7 @@ impl GovernanceContract {
                         .get(&DataKey::RiskPoolContract)
                         .ok_or(GovernanceError::RiskPoolContractNotSet)?;
                     let risk_pool_client = RiskPoolContractClient::new(&env, &risk_pool);
-                    risk_pool_client.payout_claim(&env, recipient, amount);
+                    risk_pool_client.payout_claim(&recipient, &amount);
                 }
                 GovernanceAction::PolicyChange(policy_id, patch) => {
                     // #609: apply the DAO-approved patch through the policy
@@ -695,7 +704,7 @@ impl GovernanceContract {
         ProposalStats {
             yes_votes: p.yes_votes,
             no_votes: p.no_votes,
-            total_votes: p.yes_votes + p.no_votes,
+            total_votes: p.yes_votes.saturating_add(p.no_votes),
             status,
         }
     }
@@ -781,6 +790,136 @@ mod tests {
                 .unwrap();
             assert_eq!(action, GovernanceAction::PauseContract(target, 7_200));
         });
+    }
+
+    #[test]
+    fn test_vote_rejects_zero_and_negative_weight() {
+        let (env, contract, _admin) = setup();
+        let creator = Address::generate(&env);
+        let voter = Address::generate(&env);
+        let pid = env.as_contract(&contract, || {
+            GovernanceContract::create_proposal(
+                env.clone(),
+                creator,
+                String::from_str(&env, "t"),
+                String::from_str(&env, "d"),
+                String::from_str(&env, "e"),
+                50,
+            )
+            .unwrap()
+        });
+
+        assert_eq!(
+            env.as_contract(&contract, || {
+                GovernanceContract::vote(env.clone(), voter.clone(), pid, 0, true)
+            }),
+            Err(GovernanceError::InvalidVoteWeight)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                GovernanceContract::vote(env.clone(), voter.clone(), pid, -100, true)
+            }),
+            Err(GovernanceError::InvalidVoteWeight)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                GovernanceContract::vote(env.clone(), voter, pid, i128::MIN, false)
+            }),
+            Err(GovernanceError::InvalidVoteWeight)
+        );
+    }
+
+    #[test]
+    fn test_vote_and_execute_overflow_return_error() {
+        use soroban_sdk::testutils::Ledger as _;
+
+        let (env, contract, _admin) = setup();
+        let creator = Address::generate(&env);
+        let voter1 = Address::generate(&env);
+        let voter2 = Address::generate(&env);
+        let voter3 = Address::generate(&env);
+
+        env.as_contract(&contract, || {
+            let pid = GovernanceContract::create_proposal(
+                env.clone(),
+                creator,
+                String::from_str(&env, "t"),
+                String::from_str(&env, "d"),
+                String::from_str(&env, "e"),
+                50,
+            )
+            .unwrap();
+
+            GovernanceContract::vote(env.clone(), voter1, pid, i128::MAX, true).unwrap();
+            assert_eq!(
+                GovernanceContract::vote(env.clone(), voter2.clone(), pid, 1, true),
+                Err(GovernanceError::ArithmeticOverflow)
+            );
+
+            // Voting no with 1 succeeds on no_votes, then execute_proposal catches yes + no overflow
+            GovernanceContract::vote(env.clone(), voter3, pid, 1, false).unwrap();
+            env.ledger().with_mut(|li| {
+                li.timestamp = li.timestamp.saturating_add(1001);
+            });
+            GovernanceContract::finalize_proposal(env.clone(), pid).unwrap();
+            assert_eq!(
+                GovernanceContract::execute_proposal(env.clone(), pid),
+                Err(GovernanceError::ArithmeticOverflow)
+            );
+        });
+    }
+
+    #[test]
+    fn test_proposals_reject_non_positive_amounts_and_expiry_overflow() {
+        use soroban_sdk::testutils::Ledger as _;
+
+        let (env, contract, _admin) = setup();
+        let creator = Address::generate(&env);
+        let target = Address::generate(&env);
+
+        assert_eq!(
+            env.as_contract(&contract, || {
+                GovernanceContract::create_slashing_proposal(
+                    env.clone(),
+                    creator.clone(),
+                    target.clone(),
+                    symbol_short!("val"),
+                    String::from_str(&env, "r"),
+                    -10,
+                    50,
+                )
+            }),
+            Err(GovernanceError::InvalidAmount)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                GovernanceContract::create_fund_allocation_proposal(
+                    env.clone(),
+                    creator.clone(),
+                    target,
+                    0,
+                    50,
+                )
+            }),
+            Err(GovernanceError::InvalidAmount)
+        );
+
+        env.ledger().with_mut(|li| {
+            li.timestamp = u64::MAX;
+        });
+        assert_eq!(
+            env.as_contract(&contract, || {
+                GovernanceContract::create_proposal(
+                    env.clone(),
+                    creator,
+                    String::from_str(&env, "t"),
+                    String::from_str(&env, "d"),
+                    String::from_str(&env, "e"),
+                    50,
+                )
+            }),
+            Err(GovernanceError::ArithmeticOverflow)
+        );
     }
 }
 

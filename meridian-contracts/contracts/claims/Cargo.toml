@@ -39,6 +39,6 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["std"]
-std = ["soroban-sdk/testutils"]
+std = ["testutils", "soroban-sdk/testutils"]
 testutils = ["soroban-sdk/testutils"]
 verification = ["kani", "proptest", "stellar-insured-lib/verification"]

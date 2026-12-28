@@ -1,4 +1,5 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 
 //! Shared contracts library with common reusable primitives.
 
@@ -11,6 +12,7 @@ pub mod errors;
 pub mod events;
 #[cfg(feature = "soroban")]
 pub mod insurance_types;
+pub mod math;
 #[cfg(feature = "soroban")]
 pub mod random;
 #[cfg(feature = "soroban")]
@@ -33,6 +35,7 @@ pub use errors::*;
 pub use events::*;
 #[cfg(feature = "soroban")]
 pub use insurance_types::*;
+pub use math::*;
 #[cfg(feature = "soroban")]
 pub use random::Randomness;
 #[cfg(feature = "soroban")]

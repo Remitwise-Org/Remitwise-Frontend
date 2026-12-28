@@ -1,10 +1,10 @@
 #[cfg(test)]
 mod test {
-use crate::types::{ApprovalType, EscrowStatus};
+use crate::types::{ApprovalType, EscrowAccounts, EscrowStatus};
 use crate::validation::require_valid_transition;
     use crate::AdvancedEscrow;
     use soroban_sdk::testutils::Address as _;
-    use soroban_sdk::{token::Client as TokenClient, Address, Env, Vec};
+    use soroban_sdk::{contract, contractimpl, token::Client as TokenClient, Address, Env, Vec};
 
     // ── mock token contract ──────────────────────────────────────────────
 
@@ -98,10 +98,12 @@ use crate::validation::require_valid_transition;
                 1_000,
                 depositor.clone(),
                 beneficiary.clone(),
-                depositor.clone(),
-                beneficiary.clone(),
-                fee_recipient.clone(),
-                token_id.clone(),
+                EscrowAccounts {
+                    depositor: depositor.clone(),
+                    beneficiary: beneficiary.clone(),
+                    fee_recipient: fee_recipient.clone(),
+                    token: token_id.clone(),
+                },
                 participants,
                 2,
                 None,
@@ -119,9 +121,7 @@ use crate::validation::require_valid_transition;
     }
 
     fn token_balance(env: &Env, token_id: &Address, account: &Address) -> i128 {
-        env.as_contract(token_id, || {
-            TokenClient::new(env, token_id).balance(account)
-        })
+        TokenClient::new(env, token_id).balance(account)
     }
 
     // ── tests ────────────────────────────────────────────────────────────
@@ -162,11 +162,9 @@ use crate::validation::require_valid_transition;
         );
         assert_eq!(token_balance(&env, &token_id, &escrow_id), 1_000);
 
-        let escrow = env
-            .as_contract(&escrow_id, || {
-                AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
-            })
-            .unwrap();
+        let escrow = env.as_contract(&escrow_id, || {
+            AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
+        });
         assert_eq!(escrow.status, EscrowStatus::Active);
         assert_eq!(escrow.deposited_amount, 1_000);
     }
@@ -300,11 +298,9 @@ use crate::validation::require_valid_transition;
         assert_eq!(token_balance(&env, &token_id, &fee_recipient), 10);
         assert_eq!(token_balance(&env, &token_id, &escrow_id), 0);
 
-        let escrow = env
-            .as_contract(&escrow_id, || {
-                AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
-            })
-            .unwrap();
+        let escrow = env.as_contract(&escrow_id, || {
+            AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
+        });
         assert_eq!(escrow.status, EscrowStatus::Released);
         assert_eq!(escrow.deposited_amount, 0);
     }
@@ -401,11 +397,9 @@ use crate::validation::require_valid_transition;
         );
         assert_eq!(token_balance(&env, &token_id, &escrow_id), 0);
 
-        let escrow = env
-            .as_contract(&escrow_id, || {
-                AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
-            })
-            .unwrap();
+        let escrow = env.as_contract(&escrow_id, || {
+            AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
+        });
         assert_eq!(escrow.status, EscrowStatus::Refunded);
         assert_eq!(escrow.deposited_amount, 0);
     }
@@ -493,16 +487,14 @@ use crate::validation::require_valid_transition;
                 env.clone(),
                 escrow_num,
                 depositor.clone(),
-                soroban_sdk::BytesN::from_array(env, &[1u8; 32]),
+                soroban_sdk::BytesN::from_array(&env, &[1u8; 32]),
             )
             .unwrap();
         });
 
-        let escrow = env
-            .as_contract(&escrow_id, || {
-                AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
-            })
-            .unwrap();
+        let escrow = env.as_contract(&escrow_id, || {
+            AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
+        });
         assert_eq!(escrow.status, EscrowStatus::Disputed);
 
         let outsider = Address::generate(&env);
@@ -511,7 +503,7 @@ use crate::validation::require_valid_transition;
                 env.clone(),
                 escrow_num,
                 outsider.clone(),
-                soroban_sdk::BytesN::from_array(env, &[2u8; 32]),
+                soroban_sdk::BytesN::from_array(&env, &[2u8; 32]),
             )
         });
         assert!(result.is_err());
@@ -527,15 +519,14 @@ use crate::validation::require_valid_transition;
         );
         assert_eq!(token_balance(&env, &token_id, &escrow_id), 0);
 
-        let escrow = env
-            .as_contract(&escrow_id, || {
-                AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
-            })
-            .unwrap();
+        let escrow = env.as_contract(&escrow_id, || {
+            AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
+        });
         assert_eq!(escrow.status, EscrowStatus::Refunded);
     }
 
     #[test]
+    #[should_panic(expected = "unauthorized")]
     fn test_resolve_dispute_requires_admin() {
         let env = Env::default();
         let admin = Address::generate(&env);
@@ -572,15 +563,14 @@ use crate::validation::require_valid_transition;
                 env.clone(),
                 escrow_num,
                 depositor.clone(),
-                soroban_sdk::BytesN::from_array(env, &[1u8; 32]),
+                soroban_sdk::BytesN::from_array(&env, &[1u8; 32]),
             )
             .unwrap();
         });
 
-        let result = env.as_contract(&escrow_id, || {
+        let _ = env.as_contract(&escrow_id, || {
             AdvancedEscrow::resolve_dispute(env.clone(), non_admin.clone(), escrow_num, 1)
         });
-        assert!(result.is_err());
     }
 
     #[test]
@@ -610,11 +600,9 @@ use crate::validation::require_valid_transition;
             AdvancedEscrow::cancel_escrow(env.clone(), escrow_num).unwrap();
         });
 
-        let escrow = env
-            .as_contract(&escrow_id, || {
-                AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
-            })
-            .unwrap();
+        let escrow = env.as_contract(&escrow_id, || {
+            AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
+        });
         assert_eq!(escrow.status, EscrowStatus::Cancelled);
     }
 
@@ -659,11 +647,9 @@ use crate::validation::require_valid_transition;
         );
         assert_eq!(token_balance(&env, &token_id, &escrow_id), 0);
 
-        let escrow = env
-            .as_contract(&escrow_id, || {
-                AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
-            })
-            .unwrap();
+        let escrow = env.as_contract(&escrow_id, || {
+            AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap()
+        });
         assert_eq!(escrow.status, EscrowStatus::Cancelled);
         assert_eq!(escrow.deposited_amount, 0);
     }
@@ -701,5 +687,77 @@ use crate::validation::require_valid_transition;
             env.as_contract(&escrow_id, || AdvancedEscrow::get_fee_bps(env.clone())),
             0
         );
+    }
+
+    #[test]
+    fn test_negative_amount_and_overflow_return_typed_errors() {
+        use crate::storage::DataKey;
+        use stellar_insured_lib::EscrowError;
+
+        let env = Env::default();
+        let admin = Address::generate(&env);
+        let depositor = Address::generate(&env);
+        let beneficiary = Address::generate(&env);
+        let fee_recipient = Address::generate(&env);
+
+        let token_id = register_token(&env);
+        let escrow_id = register_escrow(&env);
+        init_escrow(&env, &escrow_id, &admin);
+
+        let participants = Vec::from_array(
+            &env,
+            [depositor.clone(), beneficiary.clone(), admin.clone()],
+        );
+        env.mock_all_auths();
+        let neg_create = env.as_contract(&escrow_id, || {
+            AdvancedEscrow::create_escrow_advanced(
+                env.clone(),
+                1,
+                -100,
+                depositor.clone(),
+                beneficiary.clone(),
+                EscrowAccounts {
+                    depositor: depositor.clone(),
+                    beneficiary: beneficiary.clone(),
+                    fee_recipient: fee_recipient.clone(),
+                    token: token_id.clone(),
+                },
+                participants,
+                2,
+                None,
+                1,
+            )
+        });
+        assert_eq!(neg_create, Err(EscrowError::InvalidAmount));
+
+        let escrow_num = create_escrow(
+            &env,
+            &escrow_id,
+            &token_id,
+            &admin,
+            &depositor,
+            &beneficiary,
+            &fee_recipient,
+        );
+
+        let neg_deposit = env.as_contract(&escrow_id, || {
+            AdvancedEscrow::deposit_funds(env.clone(), depositor.clone(), escrow_num, -1)
+        });
+        assert_eq!(neg_deposit, Err(EscrowError::InvalidAmount));
+
+        // Seed deposited_amount to i128::MAX to trigger overflow on deposit
+        env.as_contract(&escrow_id, || {
+            let mut data = AdvancedEscrow::get_escrow(env.clone(), escrow_num).unwrap();
+            data.deposited_amount = i128::MAX;
+            data.status = EscrowStatus::Created;
+            env.storage()
+                .persistent()
+                .set(&DataKey::Escrow(escrow_num), &data);
+
+            assert_eq!(
+                AdvancedEscrow::deposit_funds(env.clone(), depositor.clone(), escrow_num, 1),
+                Err(EscrowError::ArithmeticOverflow)
+            );
+        });
     }
 }

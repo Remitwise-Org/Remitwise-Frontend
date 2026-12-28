@@ -46,12 +46,15 @@ pub fn compute_root(env: &Env, entries: Vec<Bytes>) -> BytesN<32> {
         let mut index = 0u32;
         while index < level.len() {
             let left = level.get(index).unwrap();
-            let right = level.get(index + 1).unwrap_or(left.clone());
+            let right = index
+                .checked_add(1)
+                .and_then(|next_idx| level.get(next_idx))
+                .unwrap_or(left.clone());
             let mut input = Bytes::new(env);
             input.extend_from_array(&left.to_array());
             input.extend_from_array(&right.to_array());
             next.push_back(MerkleHasher::hash(env, &input));
-            index += 2;
+            index = index.saturating_add(2);
         }
         level = next;
     }

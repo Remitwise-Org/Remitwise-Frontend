@@ -1,4 +1,5 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 
 use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short, Address, Env, String, Symbol, Vec,
@@ -6,7 +7,9 @@ use soroban_sdk::{
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::circuit_breaker;
 use stellar_insured_lib::events::emit_event_with;
+use stellar_insured_lib::math::{checked_add_u64, checked_inc_u32, require_positive_i128};
 use stellar_insured_lib::state_root::get_state_root;
+use stellar_insured_lib::SlashingError;
 
 // Maximum slashing history entries per (target, role) to prevent storage bloat (#380)
 const MAX_HISTORY: u32 = 50;
@@ -132,20 +135,27 @@ impl SlashingContract {
         );
     }
 
-    pub fn slash_funds(env: Env, target: Address, role: Symbol, reason: String, amount: i128) {
+    pub fn slash_funds(
+        env: Env,
+        target: Address,
+        role: Symbol,
+        reason: String,
+        amount: i128,
+    ) -> Result<(), SlashingError> {
         let caller = env.current_contract_address();
         access_control::require_role(&env, &caller, &AccessControlRole::Governance);
 
+        require_positive_i128(amount)?;
+
         if is_paused(&env) {
-            panic!("Contract paused");
+            return Err(SlashingError::ContractPaused);
         }
 
         if !Self::can_be_slashed(env.clone(), target.clone(), role.clone()) {
-            panic!("Target not eligible for slashing");
+            return Err(SlashingError::NotEligible);
         }
 
-        let mut count = get_violation_count_inner(&env, &target, &role);
-        count += 1;
+        let count = checked_inc_u32(get_violation_count_inner(&env, &target, &role))?;
         env.storage().persistent().set(
             &DataKey::ViolationCount(target.clone(), role.clone()),
             &count,
@@ -178,6 +188,7 @@ impl SlashingContract {
             symbol_short!("SLASHED"),
             &(target.clone(), role.clone(), amount),
         );
+        Ok(())
     }
 
     pub fn add_slashable_role(env: Env, role: Symbol) {
@@ -281,8 +292,10 @@ impl SlashingContract {
         {
             let history = get_history_inner(&env, &target, &role);
             if let Some(last) = history.last() {
-                if env.ledger().timestamp() < last.timestamp + params.cooldown_seconds {
-                    return false;
+                match checked_add_u64(last.timestamp, params.cooldown_seconds) {
+                    Ok(cooldown_end) if env.ledger().timestamp() < cooldown_end => return false,
+                    Err(_) => return false,
+                    Ok(_) => {}
                 }
             }
         }
@@ -331,16 +344,117 @@ mod tests {
     #[should_panic(expected = "unauthorized")]
     fn test_non_governance_slash_rejected() {
         let (env, contract, _admin, _governance) = setup();
-        let attacker = Address::generate(&env);
         let target = Address::generate(&env);
         env.as_contract(&contract, || {
-            SlashingContract::slash_funds(
+            let _ = SlashingContract::slash_funds(
                 env.clone(),
                 target,
                 symbol_short!("test"),
                 String::from_str(&env, "reason"),
                 100,
             );
+        });
+    }
+
+    #[test]
+    fn test_slash_funds_rejects_non_positive_amount() {
+        let (env, contract, _admin, _governance) = setup();
+        let target = Address::generate(&env);
+        let role = symbol_short!("val");
+        env.as_contract(&contract, || {
+            SlashingContract::set_role(env.clone(), contract.clone(), AccessControlRole::Admin);
+        });
+        env.as_contract(&contract, || {
+            SlashingContract::set_role(
+                env.clone(),
+                contract.clone(),
+                AccessControlRole::Governance,
+            );
+            SlashingContract::add_slashable_role(env.clone(), role.clone());
+
+            assert_eq!(
+                SlashingContract::slash_funds(
+                    env.clone(),
+                    target.clone(),
+                    role.clone(),
+                    String::from_str(&env, "zero"),
+                    0,
+                ),
+                Err(SlashingError::InvalidAmount)
+            );
+            assert_eq!(
+                SlashingContract::slash_funds(
+                    env.clone(),
+                    target,
+                    role,
+                    String::from_str(&env, "neg"),
+                    -50,
+                ),
+                Err(SlashingError::InvalidAmount)
+            );
+        });
+    }
+
+    #[test]
+    fn test_slash_funds_violation_count_and_cooldown_overflow() {
+        use soroban_sdk::testutils::Ledger as _;
+
+        let (env, contract, _admin, _governance) = setup();
+        let target = Address::generate(&env);
+        let role = symbol_short!("val");
+        env.as_contract(&contract, || {
+            SlashingContract::set_role(env.clone(), contract.clone(), AccessControlRole::Admin);
+        });
+        env.as_contract(&contract, || {
+            SlashingContract::set_role(
+                env.clone(),
+                contract.clone(),
+                AccessControlRole::Governance,
+            );
+            SlashingContract::add_slashable_role(env.clone(), role.clone());
+
+            // ViolationCount at u32::MAX must return ArithmeticOverflow
+            env.storage().persistent().set(
+                &DataKey::ViolationCount(target.clone(), role.clone()),
+                &u32::MAX,
+            );
+            assert_eq!(
+                SlashingContract::slash_funds(
+                    env.clone(),
+                    target.clone(),
+                    role.clone(),
+                    String::from_str(&env, "overflow"),
+                    10,
+                ),
+                Err(SlashingError::ArithmeticOverflow)
+            );
+
+            // Cooldown overflow must return false from can_be_slashed rather than wrapping
+            env.storage().persistent().set(
+                &DataKey::ViolationCount(target.clone(), role.clone()),
+                &0u32,
+            );
+            SlashingContract::configure_penalty_parameters(
+                env.clone(),
+                role.clone(),
+                PenaltyParams {
+                    percentage: 10,
+                    multiplier: 1,
+                    cooldown_seconds: 1_000,
+                },
+            );
+            env.ledger().with_mut(|li| {
+                li.timestamp = u64::MAX - 10;
+            });
+            SlashingContract::slash_funds(
+                env.clone(),
+                target.clone(),
+                role.clone(),
+                String::from_str(&env, "first"),
+                10,
+            )
+            .unwrap();
+            assert!(!SlashingContract::can_be_slashed(env.clone(), target, role));
         });
     }
 }

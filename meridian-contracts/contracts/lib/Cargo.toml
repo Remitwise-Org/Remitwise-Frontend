@@ -31,11 +31,13 @@ std = [
     "scale-info?/std",
 ]
 soroban = ["dep:soroban-sdk"]
+testutils = ["soroban-sdk?/testutils"]
 ink = ["dep:ink", "dep:scale", "dep:scale-info"]
 verification = ["std", "soroban", "kani", "prusti-contracts"]
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+proptest = { workspace = true }
 
 [lib]
 name = "stellar_insured_lib"

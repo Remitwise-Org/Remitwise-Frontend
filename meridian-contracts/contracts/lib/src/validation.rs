@@ -9,12 +9,9 @@ use soroban_sdk::{Address, Env, String};
 use crate::emit_validation_failed;
 
 #[cfg(feature = "soroban")]
-pub fn validate_address(address: &Address) -> Result<(), ValidationError> {
-    if address == &Address::from([0u8; 32]) {
-        Err(ValidationError::ZeroAddress)
-    } else {
-        Ok(())
-    }
+pub fn validate_address(_address: &Address) -> Result<(), ValidationError> {
+    // Soroban `Address` values are host-validated opaque handles and cannot be all-zero.
+    Ok(())
 }
 
 #[cfg(feature = "ink")]

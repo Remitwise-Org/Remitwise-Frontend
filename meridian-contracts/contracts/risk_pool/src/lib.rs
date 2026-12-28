@@ -1,9 +1,11 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 
 use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env};
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::events::emit_event_with;
+use stellar_insured_lib::math::{checked_add_i128, checked_sub_i128, require_positive_i128};
 use stellar_insured_lib::state_root::{
     compute_root, get_state_root as read_state_root, set_state_root,
 };
@@ -48,10 +50,6 @@ pub struct PoolStats {
 }
 
 // --- Storage helpers (#378: data access abstraction) ---
-
-fn get_token(env: &Env) -> Address {
-    env.storage().instance().get(&DataKey::Token).unwrap()
-}
 
 fn get_total_capital(env: &Env) -> i128 {
     env.storage()
@@ -113,6 +111,7 @@ impl RiskPoolContract {
         if env.storage().instance().has(&DataKey::Admin) {
             return Err(RiskPoolError::AlreadyInitialized);
         }
+        require_positive_i128(min_stake)?;
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Token, &token);
         env.storage().instance().set(&DataKey::MinStake, &min_stake);
@@ -143,6 +142,7 @@ impl RiskPoolContract {
         amount: i128,
     ) -> Result<(), RiskPoolError> {
         provider.require_auth();
+        require_positive_i128(amount)?;
 
         let min_stake: i128 = env
             .storage()
@@ -154,6 +154,11 @@ impl RiskPoolContract {
             return Err(RiskPoolError::BelowMinimumStake);
         }
 
+        let current_stake = get_provider_stake(&env, &provider);
+        let new_stake = checked_add_i128(current_stake, amount)?;
+        let new_total = checked_add_i128(get_total_capital(&env), amount)?;
+        let new_available = checked_add_i128(get_available_capital(&env), amount)?;
+
         let token: Address = env
             .storage()
             .instance()
@@ -164,14 +169,9 @@ impl RiskPoolContract {
         let client = soroban_sdk::token::Client::new(&env, &token);
         client.transfer(&provider, &env.current_contract_address(), &amount);
 
-        let current_stake = get_provider_stake(&env, &provider);
-        let new_stake = current_stake + amount;
         env.storage()
             .persistent()
             .set(&DataKey::ProviderStake(provider.clone()), &new_stake);
-
-        let new_total = get_total_capital(&env) + amount;
-        let new_available = get_available_capital(&env) + amount;
         env.storage()
             .instance()
             .set(&DataKey::TotalCapital, &new_total);
@@ -195,6 +195,7 @@ impl RiskPoolContract {
         amount: i128,
     ) -> Result<(), RiskPoolError> {
         provider.require_auth();
+        require_positive_i128(amount)?;
 
         let stake = get_provider_stake(&env, &provider);
         if stake < amount {
@@ -206,6 +207,10 @@ impl RiskPoolContract {
             return Err(RiskPoolError::InsufficientPoolFunds);
         }
 
+        let new_stake = checked_sub_i128(stake, amount)?;
+        let new_total = checked_sub_i128(get_total_capital(&env), amount)?;
+        let new_available = checked_sub_i128(avail, amount)?;
+
         let token: Address = env
             .storage()
             .instance()
@@ -214,13 +219,9 @@ impl RiskPoolContract {
         let client = soroban_sdk::token::Client::new(&env, &token);
         client.transfer(&env.current_contract_address(), &provider, &amount);
 
-        let new_stake = stake - amount;
         env.storage()
             .persistent()
             .set(&DataKey::ProviderStake(provider.clone()), &new_stake);
-
-        let new_total = get_total_capital(&env) - amount;
-        let new_available = avail - amount;
         env.storage()
             .instance()
             .set(&DataKey::TotalCapital, &new_total);
@@ -241,12 +242,21 @@ impl RiskPoolContract {
     pub fn payout_claim(env: Env, recipient: Address, amount: i128) -> Result<(), RiskPoolError> {
         let caller = env.current_contract_address();
         access_control::require_role(&env, &caller, &AccessControlRole::Admin);
+        require_positive_i128(amount)?;
 
         // #410: Verify available capital before payout
         let avail = get_available_capital(&env);
         if avail < amount {
             return Err(RiskPoolError::InsufficientPoolFunds);
         }
+
+        let new_available = checked_sub_i128(avail, amount)?;
+        let paid: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ClaimsPaid)
+            .unwrap_or(0);
+        let new_paid = checked_add_i128(paid, amount)?;
 
         let token: Address = env
             .storage()
@@ -256,19 +266,12 @@ impl RiskPoolContract {
         let client = soroban_sdk::token::Client::new(&env, &token);
         client.transfer(&env.current_contract_address(), &recipient, &amount);
 
-        let new_available = avail - amount;
         env.storage()
             .instance()
             .set(&DataKey::AvailableCapital, &new_available);
-
-        let paid = env
-            .storage()
-            .instance()
-            .get(&DataKey::ClaimsPaid)
-            .unwrap_or(0);
         env.storage()
             .instance()
-            .set(&DataKey::ClaimsPaid, &(paid + amount));
+            .set(&DataKey::ClaimsPaid, &new_paid);
         refresh_state_root(&env);
 
         emit_event_with(
@@ -293,10 +296,7 @@ impl RiskPoolContract {
     pub fn absorb_slash(env: Env, target: Address, amount: i128) -> Result<(), RiskPoolError> {
         let caller = env.current_contract_address();
         access_control::require_role(&env, &caller, &AccessControlRole::Governance);
-
-        if amount <= 0 {
-            return Err(RiskPoolError::InvalidAmount);
-        }
+        require_positive_i128(amount)?;
 
         let stake = get_provider_stake(&env, &target);
         if stake < amount {
@@ -305,12 +305,11 @@ impl RiskPoolContract {
 
         // Reduce the target's personal stake; the forfeited amount stays in the
         // pool as collectively-available capital.
-        let new_stake = stake - amount;
+        let new_stake = checked_sub_i128(stake, amount)?;
+        let new_available = checked_add_i128(get_available_capital(&env), amount)?;
         env.storage()
             .persistent()
             .set(&DataKey::ProviderStake(target.clone()), &new_stake);
-
-        let new_available = get_available_capital(&env) + amount;
         env.storage()
             .instance()
             .set(&DataKey::AvailableCapital, &new_available);
@@ -438,6 +437,127 @@ mod tests {
                 &admin,
                 &AccessControlRole::Admin
             ));
+        });
+    }
+
+    #[test]
+    fn test_rejects_non_positive_amounts() {
+        let (env, contract, _admin) = setup();
+        let provider = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        env.as_contract(&contract, || {
+            RiskPoolContract::set_role(env.clone(), contract.clone(), AccessControlRole::Admin)
+                .unwrap();
+        });
+        env.as_contract(&contract, || {
+            RiskPoolContract::set_role(
+                env.clone(),
+                contract.clone(),
+                AccessControlRole::Governance,
+            )
+            .unwrap();
+        });
+
+        assert_eq!(
+            env.as_contract(&contract, || {
+                RiskPoolContract::deposit_liquidity(env.clone(), provider.clone(), 0)
+            }),
+            Err(RiskPoolError::InvalidAmount)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                RiskPoolContract::deposit_liquidity(env.clone(), provider.clone(), -100)
+            }),
+            Err(RiskPoolError::InvalidAmount)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                RiskPoolContract::withdraw_liquidity(env.clone(), provider.clone(), 0)
+            }),
+            Err(RiskPoolError::InvalidAmount)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                RiskPoolContract::withdraw_liquidity(env.clone(), provider.clone(), -1)
+            }),
+            Err(RiskPoolError::InvalidAmount)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                RiskPoolContract::payout_claim(env.clone(), recipient.clone(), 0)
+            }),
+            Err(RiskPoolError::InvalidAmount)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                RiskPoolContract::payout_claim(env.clone(), recipient, -50)
+            }),
+            Err(RiskPoolError::InvalidAmount)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                RiskPoolContract::absorb_slash(env.clone(), provider, -10)
+            }),
+            Err(RiskPoolError::InvalidAmount)
+        );
+    }
+
+    #[test]
+    fn test_overflowing_totals_return_error() {
+        let (env, contract, _admin) = setup();
+        let provider = Address::generate(&env);
+        let recipient = Address::generate(&env);
+
+        env.as_contract(&contract, || {
+            RiskPoolContract::set_role(env.clone(), contract.clone(), AccessControlRole::Admin)
+                .unwrap();
+        });
+        env.as_contract(&contract, || {
+            RiskPoolContract::set_role(
+                env.clone(),
+                contract.clone(),
+                AccessControlRole::Governance,
+            )
+            .unwrap();
+        });
+
+        // Overflow on deposit_liquidity total capital
+        env.as_contract(&contract, || {
+            env.storage()
+                .instance()
+                .set(&DataKey::TotalCapital, &i128::MAX);
+            assert_eq!(
+                RiskPoolContract::deposit_liquidity(env.clone(), provider.clone(), 100),
+                Err(RiskPoolError::ArithmeticOverflow)
+            );
+        });
+
+        // Overflow on payout_claim ClaimsPaid
+        env.as_contract(&contract, || {
+            env.storage()
+                .instance()
+                .set(&DataKey::AvailableCapital, &500i128);
+            env.storage()
+                .instance()
+                .set(&DataKey::ClaimsPaid, &i128::MAX);
+            assert_eq!(
+                RiskPoolContract::payout_claim(env.clone(), recipient, 100),
+                Err(RiskPoolError::ArithmeticOverflow)
+            );
+        });
+
+        // Overflow on absorb_slash AvailableCapital
+        env.as_contract(&contract, || {
+            env.storage()
+                .persistent()
+                .set(&DataKey::ProviderStake(provider.clone()), &500i128);
+            env.storage()
+                .instance()
+                .set(&DataKey::AvailableCapital, &i128::MAX);
+            assert_eq!(
+                RiskPoolContract::absorb_slash(env.clone(), provider, 100),
+                Err(RiskPoolError::ArithmeticOverflow)
+            );
         });
     }
 }

@@ -361,20 +361,14 @@ mod soroban_impl {
         pub pause_scheduled_at: Option<u64>,
         pub pause_activates_at: Option<u64>,
         pub pause_until: Option<u64>,
-        pub rescheduled_by: Option<Address>,
+        pub rescheduled_by: Vec<Address>,
         pub resume_scheduled_at: Option<u64>,
         pub emergency_paused: bool,
         pub activation_announced: bool,
     }
 
-    impl Default for StoredCircuitBreakerState {
-        fn default() -> Self {
-            Self::from_state(CircuitBreakerState::default())
-        }
-    }
-
     pub fn init(env: &Env) {
-        save(env, StoredCircuitBreakerState::default());
+        save(env, StoredCircuitBreakerState::empty(env));
     }
 
     pub fn pause(env: &Env, governance: &Address, duration_seconds: u64) {
@@ -407,7 +401,7 @@ mod soroban_impl {
             env.ledger().timestamp(),
             governance.clone(),
         );
-        save(env, StoredCircuitBreakerState::from_state(state));
+        save(env, StoredCircuitBreakerState::from_state(env, state));
         emit(env, transitions.0);
         emit(env, transitions.1);
     }
@@ -423,7 +417,7 @@ mod soroban_impl {
                     CircuitBreakerError::ResumeTimelockActive => panic!("resume timelock active"),
                     _ => panic!("invalid circuit breaker state"),
                 });
-        save(env, StoredCircuitBreakerState::from_state(state));
+        save(env, StoredCircuitBreakerState::from_state(env, state));
         emit(env, transition);
     }
 
@@ -451,14 +445,14 @@ mod soroban_impl {
             scheduled_by.clone(),
         )
         .unwrap_or_else(|_| panic!("invalid pause duration"));
-        save(env, StoredCircuitBreakerState::from_state(state));
+        save(env, StoredCircuitBreakerState::from_state(env, state));
         emit(env, transition);
     }
 
     fn sync(env: &Env) {
         let mut state = load(env).into_state();
         if let Some(transition) = CircuitBreaker::sync(&mut state, env.ledger().timestamp()) {
-            save(env, StoredCircuitBreakerState::from_state(state));
+            save(env, StoredCircuitBreakerState::from_state(env, state));
             emit(env, transition);
         }
     }
@@ -467,7 +461,7 @@ mod soroban_impl {
         env.storage()
             .instance()
             .get(&CircuitBreakerKey::State)
-            .unwrap_or_default()
+            .unwrap_or_else(|| StoredCircuitBreakerState::empty(env))
     }
 
     fn save(env: &Env, state: StoredCircuitBreakerState) {
@@ -522,24 +516,32 @@ mod soroban_impl {
     }
 
     impl StoredCircuitBreakerState {
+        fn empty(env: &Env) -> Self {
+            Self::from_state(env, CircuitBreakerState::default())
+        }
+
         fn into_state(self) -> CircuitBreakerState<Address> {
             CircuitBreakerState {
                 pause_scheduled_at: self.pause_scheduled_at,
                 pause_activates_at: self.pause_activates_at,
                 pause_until: self.pause_until,
-                rescheduled_by: self.rescheduled_by,
+                rescheduled_by: self.rescheduled_by.first(),
                 resume_scheduled_at: self.resume_scheduled_at,
                 emergency_paused: self.emergency_paused,
                 activation_announced: self.activation_announced,
             }
         }
 
-        fn from_state(state: CircuitBreakerState<Address>) -> Self {
+        fn from_state(env: &Env, state: CircuitBreakerState<Address>) -> Self {
+            let mut rescheduled_by = Vec::new(env);
+            if let Some(addr) = state.rescheduled_by {
+                rescheduled_by.push_back(addr);
+            }
             Self {
                 pause_scheduled_at: state.pause_scheduled_at,
                 pause_activates_at: state.pause_activates_at,
                 pause_until: state.pause_until,
-                rescheduled_by: state.rescheduled_by,
+                rescheduled_by,
                 resume_scheduled_at: state.resume_scheduled_at,
                 emergency_paused: state.emergency_paused,
                 activation_announced: state.activation_announced,

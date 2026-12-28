@@ -72,7 +72,7 @@ pub struct EventSchema {
 /// then folds the event hash into the on-chain events accumulator.
 pub fn emit_event(env: &Env, contract: Symbol, action: Symbol, payload: Bytes) -> EventSchema {
     let mut root_entries = soroban_sdk::Vec::new(env);
-    root_entries.push_back(get_state_root(env));
+    root_entries.push_back(get_state_root(env).into());
     root_entries.push_back(payload.clone());
     let next_root = compute_root(env, root_entries);
     set_state_root(env, &next_root);
@@ -114,9 +114,7 @@ pub fn emit_event_with<T: ToXdr + Clone>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::{
-        contract, contractimpl, symbol_short, testutils::Address as _, Address, Bytes, BytesN, Env,
-    };
+    use soroban_sdk::{contract, contractimpl, symbol_short, Address, Bytes, BytesN, Env};
 
     // Minimal contract so storage/event operations run inside a real contract
     // context (required by the Soroban host for instance storage and events).
@@ -192,7 +190,8 @@ mod tests {
 
     #[test]
     fn hash_event_is_stable() {
-        let (env, _contract) = test_env();
+        let (env, contract) = test_env();
+        let state_root = env.as_contract(&contract, || get_state_root(&env));
         let schema = EventSchema {
             contract: symbol_short!("C"),
             action: symbol_short!("A"),
@@ -200,7 +199,7 @@ mod tests {
             tx_hash: BytesN::from_array(&env, &[0u8; 32]),
             payload: Bytes::new(&env),
             version: 1,
-            state_root: get_state_root(&env),
+            state_root,
         };
         assert_eq!(hash_event(&env, &schema), hash_event(&env, &schema));
     }

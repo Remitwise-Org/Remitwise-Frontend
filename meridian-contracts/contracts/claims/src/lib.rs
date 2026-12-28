@@ -1,11 +1,13 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 
-use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, IntoVal, Vec};
+use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env, IntoVal};
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::events::emit_event_with;
+use stellar_insured_lib::math::{checked_add_i128, checked_inc_u64, require_positive_i128};
 use stellar_insured_lib::state_root::get_state_root;
-use stellar_insured_lib::{ClaimStatus, InsuranceClaim, InsurancePolicy, PolicyStatus};
-use stellar_insured_risk_pool::RiskPoolContractClient;
+use stellar_insured_lib::{ClaimStatus, ClaimsError, InsuranceClaim, InsurancePolicy};
+use stellar_insured_risk_pool::{PoolStats, RiskPoolContractClient};
 
 #[contracttype]
 #[derive(Clone)]
@@ -70,13 +72,15 @@ impl ClaimsContract {
         access_control::set_role(&env, &env.current_contract_address(), &addr, role);
     }
 
-    pub fn submit_claim(env: Env, policy_id: u64, amount: i128) -> u64 {
+    pub fn submit_claim(env: Env, policy_id: u64, amount: i128) -> Result<u64, ClaimsError> {
+        require_positive_i128(amount)?;
+
         // #381: fetch policy and validate consistency before accepting claim
         let policy_contract: Address = env
             .storage()
             .instance()
             .get(&DataKey::PolicyContract)
-            .unwrap();
+            .ok_or(ClaimsError::NotInitialized)?;
         // #407: Centralized validation via Policy contract (includes expiration check)
         let is_active: bool = env.invoke_contract(
             &policy_contract,
@@ -84,7 +88,7 @@ impl ClaimsContract {
             soroban_sdk::vec![&env, policy_id.into_val(&env)],
         );
         if !is_active {
-            panic!("Policy is not active or has expired");
+            return Err(ClaimsError::PolicyNotActive);
         }
 
         let policy: InsurancePolicy = env.invoke_contract(
@@ -93,9 +97,10 @@ impl ClaimsContract {
             soroban_sdk::vec![&env, policy_id.into_val(&env)],
         );
 
-        // Consistency check: claim amount must not exceed coverage
-        if amount <= 0 || (amount + policy.total_claimed) > policy.coverage_amount {
-            panic!("Claim amount invalid or exceeds remaining coverage");
+        // Consistency check: total_claimed + amount must not overflow or exceed coverage
+        let new_total_claimed = checked_add_i128(policy.total_claimed, amount)?;
+        if new_total_claimed > policy.coverage_amount {
+            return Err(ClaimsError::CoverageExceeded);
         }
 
         // #409: O(1) duplicate claim check — reject if an active claim already exists for this policy
@@ -104,14 +109,13 @@ impl ClaimsContract {
             .persistent()
             .has(&DataKey::PolicyActiveClaim(policy_id))
         {
-            panic!("Policy already has an active claim");
+            return Err(ClaimsError::ActiveClaimExists);
         }
 
         let claimant = policy.holder.clone();
         claimant.require_auth();
 
-        let mut counter = get_claim_counter(&env);
-        counter += 1;
+        let counter = checked_inc_u64(get_claim_counter(&env))?;
         env.storage()
             .instance()
             .set(&DataKey::ClaimCounter, &counter);
@@ -140,7 +144,7 @@ impl ClaimsContract {
             &claim,
         );
 
-        counter
+        Ok(counter)
     }
 
     pub fn start_review(env: Env, claim_id: u64) {
@@ -222,7 +226,7 @@ impl ClaimsContract {
         let pool_client = RiskPoolContractClient::new(&env, &risk_pool);
 
         // Get pool stats to verify available capital
-        let pool_stats: PoolStats = pool_client.get_pool_stats(&env);
+        let pool_stats: PoolStats = pool_client.get_pool_stats();
 
         if pool_stats.available_capital < claim.amount {
             panic!("Insufficient risk pool funds for payout");
@@ -230,7 +234,7 @@ impl ClaimsContract {
 
         // Cross-contract call to Risk Pool to payout
         // payout_claim(recipient, amount)
-        pool_client.payout_claim(&env, claim.claimant.clone(), claim.amount);
+        pool_client.payout_claim(&claim.claimant, &claim.amount);
 
         // Update total claimed in policy contract
         let policy_contract: Address = env
@@ -355,6 +359,74 @@ mod tests {
         });
         env.as_contract(&contract, || {
             ClaimsContract::settle_claim(env.clone(), 1);
+        });
+    }
+
+    #[test]
+    fn test_submit_claim_rejects_non_positive_amount() {
+        let (env, contract, admin, policy, risk) = setup();
+        env.as_contract(&contract, || {
+            ClaimsContract::initialize(env.clone(), admin.clone(), policy, risk);
+            assert_eq!(
+                ClaimsContract::submit_claim(env.clone(), 1, 0),
+                Err(ClaimsError::InvalidAmount)
+            );
+            assert_eq!(
+                ClaimsContract::submit_claim(env.clone(), 1, -50),
+                Err(ClaimsError::InvalidAmount)
+            );
+            assert_eq!(
+                ClaimsContract::submit_claim(env.clone(), 1, i128::MIN),
+                Err(ClaimsError::InvalidAmount)
+            );
+        });
+    }
+
+    #[test]
+    fn test_submit_claim_rejects_overflow_and_exceeding_coverage() {
+        use stellar_insured_lib::PolicyType;
+        use stellar_insured_policy::{PolicyContract, PolicyContractClient};
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let holder = Address::generate(&env);
+        let risk_pool = Address::generate(&env);
+
+        let policy_id = env.register_contract(None, PolicyContract);
+        let claims_id = env.register_contract(None, ClaimsContract);
+
+        let policy_client = PolicyContractClient::new(&env, &policy_id);
+        policy_client.initialize(&admin, &risk_pool);
+        policy_client.set_role(&policy_id, &AccessControlRole::Admin);
+        policy_client.set_claims_contract(&claims_id);
+
+        let pol_num =
+            policy_client.issue_policy(&holder, &i128::MAX, &100, &365, &PolicyType::Standard);
+        // Simulate prior claimed amount near i128::MAX via update_claimed
+        policy_client.update_claimed(&pol_num, &(i128::MAX - 10));
+
+        env.as_contract(&claims_id, || {
+            ClaimsContract::initialize(
+                env.clone(),
+                admin.clone(),
+                policy_id.clone(),
+                risk_pool.clone(),
+            );
+            // total_claimed (i128::MAX - 10) + 100 overflows i128 instead of wrapping
+            assert_eq!(
+                ClaimsContract::submit_claim(env.clone(), pol_num, 100),
+                Err(ClaimsError::ArithmeticOverflow)
+            );
+        });
+
+        let pol_small =
+            policy_client.issue_policy(&holder, &500, &50, &365, &PolicyType::Standard);
+        env.as_contract(&claims_id, || {
+            assert_eq!(
+                ClaimsContract::submit_claim(env.clone(), pol_small, 501),
+                Err(ClaimsError::CoverageExceeded)
+            );
         });
     }
 }
