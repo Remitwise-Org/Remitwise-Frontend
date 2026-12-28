@@ -1,16 +1,16 @@
 import {
   TransactionBuilder,
-  Account,
   BASE_FEE,
-  Operation,
-  Networks,
   Contract,
+  SorobanRpc,
   nativeToScVal,
   scValToNative,
   Address,
   xdr,
 } from "@stellar/stellar-sdk";
-import { Server as SorobanServer } from "@stellar/stellar-sdk/lib/soroban";
+import { getServer } from "@/lib/soroban/client";
+import { fitsInI128, toStroops } from "@/lib/utils/i128";
+import { coverageTypeSchema } from "@/lib/validation/insurance";
 import {
   getSorobanNetworkPassphrase,
   resolveContractId,
@@ -20,20 +20,13 @@ import {
 // Config
 // ─────────────────────────────────────────────────────────────
 
-const NETWORK_PASSPHRASE =
-  process.env.STELLAR_NETWORK_PASSPHRASE ?? Networks.TESTNET;
-
 // Dummy read-only source account (testnet faucet); no signing required.
 const SIM_SOURCE = "GCKK3OY6NNKYX2WCHUKHOKSAZJVKTZNHMLXR4DPOEXXFHC4AJOM5LZLQ";
 
-function getRpcServer(): SorobanServer {
-  const url =
-    process.env.STELLAR_RPC_URL ?? "https://soroban-testnet.stellar.org";
-  return new SorobanServer(url);
-}
+const TX_TIMEOUT_SECONDS = 30;
 
 // ─────────────────────────────────────────────────────────────
-// Types
+// Types & Errors
 // ─────────────────────────────────────────────────────────────
 
 export interface Policy {
@@ -44,6 +37,17 @@ export interface Policy {
   coverageAmount: number;
   active: boolean;
   nextPaymentDate: string;
+}
+
+export class InsuranceSimulationError extends Error {
+  readonly status = 502;
+  readonly httpStatus = 502;
+  readonly code = "SIMULATION_FAILED";
+
+  constructor(message: string, cause?: unknown) {
+    super(message, cause !== undefined ? { cause } : undefined);
+    this.name = "InsuranceSimulationError";
+  }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -66,8 +70,23 @@ function validatePolicyId(policyId: string) {
   }
 }
 
+function amountToStroops(amount: number, errorCode: string): bigint {
+  if (!Number.isFinite(amount) || amount <= 0 || !fitsInI128(amount)) {
+    throw new Error(errorCode);
+  }
+  const decimal = amount.toFixed(7);
+  if (!/^\d+(\.\d+)?$/.test(decimal)) {
+    throw new Error(errorCode);
+  }
+  const stroops = toStroops(decimal);
+  if (stroops <= 0n) {
+    throw new Error(errorCode);
+  }
+  return stroops;
+}
+
 // ─────────────────────────────────────────────────────────────
-// Simulate Helper
+// Simulation & Assembly Helpers
 // ─────────────────────────────────────────────────────────────
 
 /**
@@ -79,7 +98,7 @@ async function simulateContractRead(
   method: string,
   args: xdr.ScVal[] = []
 ): Promise<unknown> {
-  const server = getRpcServer();
+  const server = getServer();
   const account = await server.getAccount(SIM_SOURCE);
   const contract = new Contract(contractId);
 
@@ -88,7 +107,7 @@ async function simulateContractRead(
     networkPassphrase: getSorobanNetworkPassphrase(),
   })
     .addOperation(contract.call(method, ...args))
-    .setTimeout(30)
+    .setTimeout(TX_TIMEOUT_SECONDS)
     .build();
 
   const sim = await server.simulateTransaction(tx);
@@ -107,6 +126,55 @@ async function simulateContractRead(
   }
 
   return scValToNative(retval);
+}
+
+/**
+ * Build, simulate, and assemble a Soroban contract invocation transaction.
+ * Throws InsuranceSimulationError on simulation failures so API routes return 502.
+ */
+async function buildContractInvocationTx(
+  caller: string,
+  method: string,
+  args: xdr.ScVal[]
+): Promise<string> {
+  const contractId = resolveContractId("INSURANCE");
+  const server = getServer();
+  const account = await server.getAccount(caller);
+  const contract = new Contract(contractId);
+
+  const tx = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: getSorobanNetworkPassphrase(),
+  })
+    .addOperation(contract.call(method, ...args))
+    .setTimeout(TX_TIMEOUT_SECONDS)
+    .build();
+
+  let sim: SorobanRpc.Api.SimulateTransactionResponse;
+  try {
+    sim = await server.simulateTransaction(tx);
+  } catch (err) {
+    throw new InsuranceSimulationError(
+      `Contract simulation failed — ${contractId}::${method}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      err
+    );
+  }
+
+  if (SorobanRpc.Api.isSimulationError(sim)) {
+    throw new InsuranceSimulationError(
+      `Contract simulation failed — ${contractId}::${method}: ${sim.error}`
+    );
+  }
+
+  if (!SorobanRpc.Api.isSimulationSuccess(sim)) {
+    throw new InsuranceSimulationError(
+      `Contract simulation did not succeed — ${contractId}::${method}`
+    );
+  }
+
+  return SorobanRpc.assembleTransaction(tx, sim).build().toXDR();
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -170,29 +238,30 @@ export async function buildCreatePolicyTx(
   validatePublicKey(caller, "invalid-owner");
 
   if (!name) throw new Error("invalid-name");
-  if (!coverageType) throw new Error("invalid-coverageType");
-  if (monthlyPremium <= 0) throw new Error("invalid-monthlyPremium");
-  if (coverageAmount <= 0) throw new Error("invalid-coverageAmount");
 
-  const account = new Account(caller, "0");
+  const parsedCoverageType = coverageTypeSchema.safeParse(coverageType);
+  if (!parsedCoverageType.success) {
+    throw new Error("invalid-coverageType");
+  }
 
-  const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: NETWORK_PASSPHRASE,
-  })
-    .addOperation(Operation.manageData({ name: "create", value: "policy" }))
-    .addOperation(Operation.manageData({ name: "name", value: name }))
-    .addOperation(Operation.manageData({ name: "type", value: coverageType }))
-    .addOperation(
-      Operation.manageData({
-        name: "premium",
-        value: monthlyPremium.toString(),
-      })
-    )
-    .setTimeout(30)
-    .build();
+  const monthlyPremiumStroops = amountToStroops(
+    monthlyPremium,
+    "invalid-monthlyPremium"
+  );
+  const coverageAmountStroops = amountToStroops(
+    coverageAmount,
+    "invalid-coverageAmount"
+  );
 
-  return tx.toXDR();
+  // Encode validated coverage type ("Health" | "Emergency" | "Life") as a
+  // lowercase Soroban symbol to match the contract's `coverage_type` convention.
+  return buildContractInvocationTx(caller, "create_policy", [
+    Address.fromString(caller).toScVal(),
+    nativeToScVal(name, { type: "string" }),
+    nativeToScVal(parsedCoverageType.data.toLowerCase(), { type: "symbol" }),
+    nativeToScVal(monthlyPremiumStroops, { type: "i128" }),
+    nativeToScVal(coverageAmountStroops, { type: "i128" }),
+  ]);
 }
 
 export async function buildPayPremiumTx(
@@ -200,25 +269,12 @@ export async function buildPayPremiumTx(
   policyId: string
 ): Promise<string> {
   validatePublicKey(caller, "invalid-caller");
+  validatePolicyId(policyId);
 
-  if (!policyId) throw new Error("invalid-policyId");
-
-  const account = new Account(caller, "0");
-
-  const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: NETWORK_PASSPHRASE,
-  })
-    .addOperation(
-      Operation.manageData({
-        name: "pay",
-        value: policyId,
-      })
-    )
-    .setTimeout(30)
-    .build();
-
-  return tx.toXDR();
+  return buildContractInvocationTx(caller, "pay_premium", [
+    Address.fromString(caller).toScVal(),
+    nativeToScVal(policyId, { type: "string" }),
+  ]);
 }
 
 export async function buildDeactivatePolicyTx(
@@ -226,25 +282,12 @@ export async function buildDeactivatePolicyTx(
   policyId: string
 ): Promise<string> {
   validatePublicKey(caller, "invalid-caller");
+  validatePolicyId(policyId);
 
-  if (!policyId) throw new Error("invalid-policyId");
-
-  const account = new Account(caller, "0");
-
-  const tx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: NETWORK_PASSPHRASE,
-  })
-    .addOperation(
-      Operation.manageData({
-        name: "deactivate",
-        value: policyId,
-      })
-    )
-    .setTimeout(30)
-    .build();
-
-  return tx.toXDR();
+  return buildContractInvocationTx(caller, "deactivate_policy", [
+    Address.fromString(caller).toScVal(),
+    nativeToScVal(policyId, { type: "string" }),
+  ]);
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -300,7 +343,7 @@ export async function getPolicy(id: string): Promise<Policy> {
   let raw: unknown;
   try {
     raw = await simulateContractRead(contractId, "get_policy", [idVal]);
-  } catch (e) {
+  } catch {
     // The contract signals missing policy via a simulation error.
     const err = new Error(
       `Policy not found: ${id}`

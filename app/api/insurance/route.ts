@@ -1,30 +1,77 @@
 import { NextRequest, NextResponse } from "next/server";
-import { z } from "zod";
+import { StrKey } from "@stellar/stellar-sdk";
 import { validatedRoute } from "@/lib/auth/middleware";
 import { getTranslator } from "@/lib/i18n";
+import { requireAuth } from "@/lib/session";
+import {
+  buildCreatePolicyTx,
+  InsuranceSimulationError,
+} from "@/lib/contracts/insurance";
 import { getActivePolicies } from "@/lib/contracts/insurance-cached";
+import { createInsurancePolicySchema } from "@/lib/validation/insurance";
 import { isValidPaginationCursor, paginateData, validatePaginationParams } from "@/lib/utils/pagination";
 
-const billSchema = z.object({
-  policyName: z.string().min(4, "Name is too short"),
-  coverageType: z.enum(["Health", "Emergency", "Life"] as const, "Please select a coverage type"),
-  monthlyPremium: z.coerce.number().positive().gt(0),
-  coverageAmount: z.coerce.number().positive().gt(0)
-});
+const addInsuranceHandler = validatedRoute(createInsurancePolicySchema, "body", async (req, data) => {
+  const t = getTranslator(req);
 
-const addInsuranceHandler = validatedRoute(billSchema, "body", async (req, data) => {
-  // You could add i18n here for success messages if needed
-  // const t = getTranslator(req.headers.get("accept-language"));
-  
-  // DB logic here
+  let caller: string;
+  try {
+    ({ address: caller } = await requireAuth());
+  } catch {
+    return NextResponse.json(
+      { error: t("errors.unauthorized_missing_header") || "Unauthorized" },
+      { status: 401 }
+    );
+  }
+  if (!StrKey.isValidEd25519PublicKey(caller)) {
+    return NextResponse.json(
+      { error: t("errors.unauthorized_missing_header") || "Unauthorized" },
+      { status: 401 }
+    );
+  }
 
-  return NextResponse.json({
-    success: "Insurance added successfully",
-    policyName: data.policyName,
-    coverageType: data.coverageType,
-    monthlyPremium: data.monthlyPremium,
-    coverageAmount: data.coverageAmount,
-  });
+  try {
+    const xdr = await buildCreatePolicyTx(
+      caller,
+      data.policyName,
+      data.coverageType,
+      data.monthlyPremium,
+      data.coverageAmount
+    );
+
+    return NextResponse.json({
+      xdr,
+      success: "Insurance added successfully",
+      policyName: data.policyName,
+      coverageType: data.coverageType,
+      monthlyPremium: data.monthlyPremium,
+      coverageAmount: data.coverageAmount,
+    });
+  } catch (error: unknown) {
+    if (error instanceof InsuranceSimulationError) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: {
+            code: error.code,
+            message: error.message,
+          },
+        },
+        { status: 502 }
+      );
+    }
+
+    console.error("[POST /api/insurance]", error);
+    return NextResponse.json(
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : t("errors.internal_server_error"),
+      },
+      { status: 500 }
+    );
+  }
 });
 
 // GET /api/insurance

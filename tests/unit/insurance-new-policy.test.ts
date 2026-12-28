@@ -23,6 +23,22 @@ function makeJsonRequest(
 }
 
 
+vi.mock("@/lib/session", () => ({
+  requireAuth: vi.fn(async () => ({
+    address: "GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI",
+  })),
+}));
+
+vi.mock("@/lib/contracts/insurance", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/contracts/insurance")>(
+    "@/lib/contracts/insurance"
+  );
+  return {
+    ...actual,
+    buildCreatePolicyTx: vi.fn(async () => "AAAA-mock-xdr"),
+  };
+});
+
 vi.mock("@/lib/contracts/insurance-cached", () => ({
   getActivePolicies: vi.fn(async () => [
     {
