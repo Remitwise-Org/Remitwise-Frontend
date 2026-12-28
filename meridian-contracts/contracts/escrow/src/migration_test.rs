@@ -124,6 +124,13 @@ mod migration_tests {
         let seller = Address::generate(&env);
         let token = Address::generate(&env);
 
+        let params = crate::types::CreateEscrowParams {
+            participants: soroban_sdk::Vec::from_array(&env, [admin.clone()]),
+            required_signatures: 1,
+            release_time_lock: None,
+            nonce: 1,
+        };
+
         env.mock_all_auths();
         let escrow_id = env.as_contract(&contract_id, || {
             AdvancedEscrow::create_escrow_advanced(
@@ -132,16 +139,11 @@ mod migration_tests {
                 1000,
                 buyer.clone(),
                 seller.clone(),
-                crate::types::EscrowAccounts {
-                    depositor: buyer.clone(),
-                    beneficiary: seller.clone(),
-                    fee_recipient: admin.clone(),
-                    token,
-                },
-                soroban_sdk::Vec::from_array(&env, [admin.clone()]),
-                1,
-                None,
-                1,
+                buyer.clone(),
+                seller.clone(),
+                admin.clone(),
+                token,
+                params,
             )
             .unwrap()
         });

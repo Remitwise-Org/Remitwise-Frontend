@@ -12,7 +12,7 @@ mod migration_test;
 #[cfg(test)]
 mod test;
 
-use soroban_sdk::{contract, contractimpl, symbol_short, Address, Env, Symbol, Vec};
+use soroban_sdk::{contract, contractimpl, symbol_short, Address, Env, Symbol};
 
 use soroban_sdk::token::Client as TokenClient;
 
@@ -27,7 +27,9 @@ use stellar_insured_lib::state_root::get_state_root;
 use stellar_insured_lib::{EscrowError, ValidationError};
 
 use storage::{DataKey, StorageVersion};
-use types::{ApprovalType, EscrowAccounts, EscrowData, EscrowStatus, MultiSigConfig};
+use types::{
+    ApprovalType, CreateEscrowParams, EscrowData, EscrowStatus, MultiSigConfig,
+};
 use validation::{
     require_future_timestamp, require_non_zero_address, require_non_zero_u64, require_not_paused,
     require_positive_amount, require_valid_multisig, require_valid_transition,
@@ -105,18 +107,17 @@ impl AdvancedEscrow {
         amount: i128,
         buyer: Address,
         seller: Address,
-        accounts: EscrowAccounts,
-        participants: Vec<Address>,
-        required_signatures: u32,
-        release_time_lock: Option<u64>,
-        nonce: u64,
+        depositor: Address,
+        beneficiary: Address,
+        fee_recipient: Address,
+        token: Address,
+        params: CreateEscrowParams,
     ) -> Result<u64, EscrowError> {
-        let EscrowAccounts {
-            depositor,
-            beneficiary,
-            fee_recipient,
-            token,
-        } = accounts;
+        let participants = params.participants;
+        let required_signatures = params.required_signatures;
+        let release_time_lock = params.release_time_lock;
+        let nonce = params.nonce;
+
         require_not_paused(&env).map_err(|_| EscrowError::Unauthorized)?;
         require_non_zero_u64(property_id, "property_id").map_err(|_| EscrowError::InvalidNonce)?;
         require_positive_amount(amount, "amount").map_err(|_| EscrowError::InvalidAmount)?;
@@ -690,8 +691,8 @@ impl AdvancedEscrow {
         env.storage().instance().get(&DataKey::FeeBps).unwrap_or(0)
     }
 
-    pub fn set_role(env: Env, addr: Address, role: AccessControlRole) -> Result<(), EscrowError> {
-        access_control::set_role(&env, &env.current_contract_address(), &addr, role);
+    pub fn set_role(env: Env, caller: Address, addr: Address, role: AccessControlRole) -> Result<(), EscrowError> {
+        access_control::set_role(&env, &caller, &addr, role);
         Ok(())
     }
 

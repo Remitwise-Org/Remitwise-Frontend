@@ -40,33 +40,13 @@ pub fn init_access_control(env: &Env, admin_addr: &Address) {
     grant_role(env, admin_addr, AccessControlRole::Admin);
 }
 
-/// Grant `role` to `addr`.  Only callable by an address that already holds `ADMIN`.
-pub fn set_role(env: &Env, _caller: &Address, addr: &Address, role: AccessControlRole) {
-    let stored_admin: Address = env
-        .storage()
-        .instance()
-        .get(&AccessControlKey::Admin)
-        .expect("access control not initialized");
-    // The stored admin must authorize this call
-    stored_admin.require_auth();
-    grant_role(env, addr, role);
-}
-
-/// Require that `caller` holds `role`.  Panics with `"unauthorized"` otherwise.
-pub fn require_role(env: &Env, caller: &Address, role: &AccessControlRole) {
-    let has_role: bool = env
-        .storage()
-        .instance()
-        .get(&AccessControlKey::RoleMap(caller.clone(), role.clone()))
-        .unwrap_or(false);
-    if !has_role {
-        panic!("unauthorized");
-    }
-}
-
-// ── private helpers ─────────────────────────────────────────────────────────
-
-fn grant_role(env: &Env, addr: &Address, role: AccessControlRole) {
+/// Grant `role` to `addr`.
+///
+/// Trust-boundary seeding only: called from a contract's `initialize` (or
+/// another already-authenticated path) to register a trusted address such as
+/// the governance contract. Role checks for user-driven entry points must go
+/// through [`set_role`] / [`require_role`] instead.
+pub fn grant_role(env: &Env, addr: &Address, role: AccessControlRole) {
     let already = env
         .storage()
         .instance()
@@ -82,14 +62,43 @@ fn grant_role(env: &Env, addr: &Address, role: AccessControlRole) {
     env.events().publish((ROLE_GRANTED,), (addr.clone(), role));
 }
 
-/// Revoke `role` from `addr`.  Only callable by ADMIN.
-pub fn revoke_role(env: &Env, _caller: &Address, addr: &Address, role: AccessControlRole) {
-    let stored_admin: Address = env
+/// Grant `role` to `addr`.  Only callable by an address that already holds
+/// `ADMIN`, and only when that admin address signed the invocation.
+pub fn set_role(env: &Env, caller: &Address, addr: &Address, role: AccessControlRole) {
+    caller.require_auth();
+    require_role(env, caller, &AccessControlRole::Admin);
+    grant_role(env, addr, role);
+}
+
+/// Require that `caller` holds `role`.  Panics with `"unauthorized"` otherwise.
+pub fn require_role(env: &Env, caller: &Address, role: &AccessControlRole) {
+    let has_role: bool = env
         .storage()
         .instance()
-        .get(&AccessControlKey::Admin)
-        .expect("access control not initialized");
-    stored_admin.require_auth();
+        .get(&AccessControlKey::RoleMap(caller.clone(), role.clone()))
+        .unwrap_or(false);
+    if !has_role {
+        panic!("unauthorized");
+    }
+}
+
+/// Require that `caller` holds any one of `roles`.  Panics with
+/// `"unauthorized"` otherwise.  Used by entry points that legitimately serve
+/// more than one trusted caller (for example a payout that may be triggered
+/// by either the claims contract or governance).
+pub fn require_any_role(env: &Env, caller: &Address, roles: &[AccessControlRole]) {
+    for role in roles {
+        if has_role(env, caller, role) {
+            return;
+        }
+    }
+    panic!("unauthorized");
+}
+
+/// Revoke `role` from `addr`.  Only callable by an authenticated `ADMIN`.
+pub fn revoke_role(env: &Env, caller: &Address, addr: &Address, role: AccessControlRole) {
+    caller.require_auth();
+    require_role(env, caller, &AccessControlRole::Admin);
 
     env.storage().instance().set(
         &AccessControlKey::RoleMap(addr.clone(), role.clone()),

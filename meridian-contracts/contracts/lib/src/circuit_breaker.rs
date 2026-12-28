@@ -361,10 +361,22 @@ mod soroban_impl {
         pub pause_scheduled_at: Option<u64>,
         pub pause_activates_at: Option<u64>,
         pub pause_until: Option<u64>,
-        pub rescheduled_by: Vec<Address>,
+        // soroban-sdk 20.0.0's `contracttype` macro cannot convert
+        // `Option<Address>` (object-typed Options lack the ScVal conversions
+        // the macro requires), so the optional rescheduler is stored as a flag
+        // plus the address captured when the flag is set. The address field is
+        // a placeholder whenever `rescheduled` is false and must not be read.
+        pub rescheduled_by: Address,
+        pub rescheduled: bool,
         pub resume_scheduled_at: Option<u64>,
         pub emergency_paused: bool,
         pub activation_announced: bool,
+    }
+
+    impl StoredCircuitBreakerState {
+        fn empty(env: &Env) -> Self {
+            Self::from_state(env, CircuitBreakerState::default())
+        }
     }
 
     pub fn init(env: &Env) {
@@ -525,7 +537,11 @@ mod soroban_impl {
                 pause_scheduled_at: self.pause_scheduled_at,
                 pause_activates_at: self.pause_activates_at,
                 pause_until: self.pause_until,
-                rescheduled_by: self.rescheduled_by.first(),
+                rescheduled_by: if self.rescheduled {
+                    Some(self.rescheduled_by)
+                } else {
+                    None
+                },
                 resume_scheduled_at: self.resume_scheduled_at,
                 emergency_paused: self.emergency_paused,
                 activation_announced: self.activation_announced,
@@ -533,15 +549,18 @@ mod soroban_impl {
         }
 
         fn from_state(env: &Env, state: CircuitBreakerState<Address>) -> Self {
-            let mut rescheduled_by = Vec::new(env);
-            if let Some(addr) = state.rescheduled_by {
-                rescheduled_by.push_back(addr);
-            }
+            let (rescheduled_by, rescheduled) = match state.rescheduled_by {
+                Some(address) => (address, true),
+                // Placeholder for the unset case; never read because
+                // `rescheduled` is false.
+                None => (env.current_contract_address(), false),
+            };
             Self {
                 pause_scheduled_at: state.pause_scheduled_at,
                 pause_activates_at: state.pause_activates_at,
                 pause_until: state.pause_until,
                 rescheduled_by,
+                rescheduled,
                 resume_scheduled_at: state.resume_scheduled_at,
                 emergency_paused: state.emergency_paused,
                 activation_announced: state.activation_announced,

@@ -42,6 +42,14 @@
                     "storage": [
                       {
                         "key": {
+                          "symbol": "STATEROOT"
+                        },
+                        "val": {
+                          "bytes": "20e6b7e520e6b7e520e6b7e520e6b7e520e6b7e520e6b7e520e6b7e520e6b7e5"
+                        }
+                      },
+                      {
+                        "key": {
                           "vec": [
                             {
                               "symbol": "Admin"

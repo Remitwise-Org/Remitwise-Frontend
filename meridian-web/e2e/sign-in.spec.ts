@@ -85,7 +85,7 @@ test.describe('Auth redirect behavior (mocked API)', () => {
       route.fulfill({
         status: 401,
         contentType: 'application/json',
-        body: JSON.stringify({ message: 'Invalid email or password' }),
+        body: JSON.stringify({ error: 'Invalid email or password' }),
       })
     );
 
@@ -98,12 +98,15 @@ test.describe('Auth redirect behavior (mocked API)', () => {
     await expect(page).toHaveURL(/\/auth\/sign-in/);
   });
 
-  test('failed sign-in without a message falls back to a generic error', async ({ page }) => {
+  test('failed sign-in surfaces field errors from the API', async ({ page }) => {
     await page.route(SIGN_IN_API, (route) =>
       route.fulfill({
-        status: 500,
+        status: 400,
         contentType: 'application/json',
-        body: JSON.stringify({}),
+        body: JSON.stringify({
+          error: 'Validation failed. Please check your details and try again.',
+          fieldErrors: { email: 'Email domain is not allowed' },
+        }),
       })
     );
 
@@ -112,7 +115,27 @@ test.describe('Auth redirect behavior (mocked API)', () => {
     await page.getByLabel('Password').fill('supersecure1');
     await page.getByRole('button', { name: 'Sign in' }).click();
 
-    await expect(page.getByText('Sign-in failed. Please try again.')).toBeVisible();
+    await expect(page.getByText('Email domain is not allowed')).toBeVisible();
+    await expect(page).toHaveURL(/\/auth\/sign-in/);
+  });
+
+  test('failed sign-in without a JSON message falls back to a status error', async ({ page }) => {
+    await page.route(SIGN_IN_API, (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: 'text/html',
+        body: '<html>Internal Server Error</html>',
+      })
+    );
+
+    await page.goto('/auth/sign-in');
+    await page.getByLabel('Email').fill('user@example.com');
+    await page.getByLabel('Password').fill('supersecure1');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+
+    await expect(
+      page.getByText('A server error occurred. Please try again in a few seconds.')
+    ).toBeVisible();
     await expect(page).toHaveURL(/\/auth\/sign-in/);
   });
 });
