@@ -528,6 +528,10 @@ mod soroban_impl {
     }
 
     impl StoredCircuitBreakerState {
+        fn empty(env: &Env) -> Self {
+            Self::from_state(env, CircuitBreakerState::default())
+        }
+
         fn into_state(self) -> CircuitBreakerState<Address> {
             CircuitBreakerState {
                 pause_scheduled_at: self.pause_scheduled_at,

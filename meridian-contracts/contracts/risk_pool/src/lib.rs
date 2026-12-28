@@ -1,9 +1,11 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 
 use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env};
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::events::emit_event_with;
+use stellar_insured_lib::math::{checked_add_i128, checked_sub_i128, require_positive_i128};
 use stellar_insured_lib::state_root::{
     compute_root, get_state_root as read_state_root, set_state_root,
 };
@@ -112,6 +114,7 @@ impl RiskPoolContract {
         if env.storage().instance().has(&DataKey::Admin) {
             return Err(RiskPoolError::AlreadyInitialized);
         }
+        require_positive_i128(min_stake)?;
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Token, &token);
         env.storage().instance().set(&DataKey::MinStake, &min_stake);
@@ -154,6 +157,7 @@ impl RiskPoolContract {
         amount: i128,
     ) -> Result<(), RiskPoolError> {
         provider.require_auth();
+        require_positive_i128(amount)?;
 
         let min_stake: i128 = env
             .storage()
@@ -165,6 +169,11 @@ impl RiskPoolContract {
             return Err(RiskPoolError::BelowMinimumStake);
         }
 
+        let current_stake = get_provider_stake(&env, &provider);
+        let new_stake = checked_add_i128(current_stake, amount)?;
+        let new_total = checked_add_i128(get_total_capital(&env), amount)?;
+        let new_available = checked_add_i128(get_available_capital(&env), amount)?;
+
         let token: Address = env
             .storage()
             .instance()
@@ -175,14 +184,9 @@ impl RiskPoolContract {
         let client = soroban_sdk::token::Client::new(&env, &token);
         client.transfer(&provider, &env.current_contract_address(), &amount);
 
-        let current_stake = get_provider_stake(&env, &provider);
-        let new_stake = current_stake + amount;
         env.storage()
             .persistent()
             .set(&DataKey::ProviderStake(provider.clone()), &new_stake);
-
-        let new_total = get_total_capital(&env) + amount;
-        let new_available = get_available_capital(&env) + amount;
         env.storage()
             .instance()
             .set(&DataKey::TotalCapital, &new_total);
@@ -206,6 +210,7 @@ impl RiskPoolContract {
         amount: i128,
     ) -> Result<(), RiskPoolError> {
         provider.require_auth();
+        require_positive_i128(amount)?;
 
         let stake = get_provider_stake(&env, &provider);
         if stake < amount {
@@ -217,6 +222,10 @@ impl RiskPoolContract {
             return Err(RiskPoolError::InsufficientPoolFunds);
         }
 
+        let new_stake = checked_sub_i128(stake, amount)?;
+        let new_total = checked_sub_i128(get_total_capital(&env), amount)?;
+        let new_available = checked_sub_i128(avail, amount)?;
+
         let token: Address = env
             .storage()
             .instance()
@@ -225,13 +234,9 @@ impl RiskPoolContract {
         let client = soroban_sdk::token::Client::new(&env, &token);
         client.transfer(&env.current_contract_address(), &provider, &amount);
 
-        let new_stake = stake - amount;
         env.storage()
             .persistent()
             .set(&DataKey::ProviderStake(provider.clone()), &new_stake);
-
-        let new_total = get_total_capital(&env) - amount;
-        let new_available = avail - amount;
         env.storage()
             .instance()
             .set(&DataKey::TotalCapital, &new_total);
@@ -270,6 +275,14 @@ impl RiskPoolContract {
             return Err(RiskPoolError::InsufficientPoolFunds);
         }
 
+        let new_available = checked_sub_i128(avail, amount)?;
+        let paid: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ClaimsPaid)
+            .unwrap_or(0);
+        let new_paid = checked_add_i128(paid, amount)?;
+
         let token: Address = env
             .storage()
             .instance()
@@ -278,19 +291,12 @@ impl RiskPoolContract {
         let client = soroban_sdk::token::Client::new(&env, &token);
         client.transfer(&env.current_contract_address(), &recipient, &amount);
 
-        let new_available = avail - amount;
         env.storage()
             .instance()
             .set(&DataKey::AvailableCapital, &new_available);
-
-        let paid = env
-            .storage()
-            .instance()
-            .get(&DataKey::ClaimsPaid)
-            .unwrap_or(0);
         env.storage()
             .instance()
-            .set(&DataKey::ClaimsPaid, &(paid + amount));
+            .set(&DataKey::ClaimsPaid, &new_paid);
         refresh_state_root(&env);
 
         emit_event_with(
@@ -310,10 +316,7 @@ impl RiskPoolContract {
     pub fn absorb_slash(env: Env, caller: Address, target: Address, amount: i128) -> Result<(), RiskPoolError> {
         caller.require_auth();
         access_control::require_role(&env, &caller, &AccessControlRole::Governance);
-
-        if amount <= 0 {
-            return Err(RiskPoolError::InvalidAmount);
-        }
+        require_positive_i128(amount)?;
 
         let stake = get_provider_stake(&env, &target);
         if stake < amount {
@@ -322,12 +325,11 @@ impl RiskPoolContract {
 
         // Reduce the target's personal stake; the forfeited amount stays in the
         // pool as collectively-available capital.
-        let new_stake = stake - amount;
+        let new_stake = checked_sub_i128(stake, amount)?;
+        let new_available = checked_add_i128(get_available_capital(&env), amount)?;
         env.storage()
             .persistent()
             .set(&DataKey::ProviderStake(target.clone()), &new_stake);
-
-        let new_available = get_available_capital(&env) + amount;
         env.storage()
             .instance()
             .set(&DataKey::AvailableCapital, &new_available);

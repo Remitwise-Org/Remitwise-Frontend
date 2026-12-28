@@ -1,4 +1,5 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 
 use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short, Address, Env, String, Symbol, Vec,
@@ -6,7 +7,9 @@ use soroban_sdk::{
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::circuit_breaker;
 use stellar_insured_lib::events::emit_event_with;
+use stellar_insured_lib::math::{checked_add_u64, checked_inc_u32, require_positive_i128};
 use stellar_insured_lib::state_root::get_state_root;
+use stellar_insured_lib::SlashingError;
 
 // Maximum slashing history entries per (target, role) to prevent storage bloat (#380)
 const MAX_HISTORY: u32 = 50;
@@ -151,16 +154,17 @@ impl SlashingContract {
         caller.require_auth();
         access_control::require_role(&env, &caller, &AccessControlRole::Governance);
 
+        require_positive_i128(amount)?;
+
         if is_paused(&env) {
-            panic!("Contract paused");
+            return Err(SlashingError::ContractPaused);
         }
 
         if !Self::can_be_slashed(env.clone(), target.clone(), role.clone()) {
-            panic!("Target not eligible for slashing");
+            return Err(SlashingError::NotEligible);
         }
 
-        let mut count = get_violation_count_inner(&env, &target, &role);
-        count += 1;
+        let count = checked_inc_u32(get_violation_count_inner(&env, &target, &role))?;
         env.storage().persistent().set(
             &DataKey::ViolationCount(target.clone(), role.clone()),
             &count,
@@ -193,6 +197,7 @@ impl SlashingContract {
             symbol_short!("SLASHED"),
             &(target.clone(), role.clone(), amount),
         );
+        Ok(())
     }
 
     pub fn add_slashable_role(env: Env, caller: Address, role: Symbol) {
@@ -296,8 +301,10 @@ impl SlashingContract {
         {
             let history = get_history_inner(&env, &target, &role);
             if let Some(last) = history.last() {
-                if env.ledger().timestamp() < last.timestamp + params.cooldown_seconds {
-                    return false;
+                match checked_add_u64(last.timestamp, params.cooldown_seconds) {
+                    Ok(cooldown_end) if env.ledger().timestamp() < cooldown_end => return false,
+                    Err(_) => return false,
+                    Ok(_) => {}
                 }
             }
         }
@@ -460,7 +467,7 @@ mod tests {
         let (env, contract, _, _, attacker) = setup();
         let target = Address::generate(&env);
         env.as_contract(&contract, || {
-            SlashingContract::slash_funds(
+            let _ = SlashingContract::slash_funds(
                 env.clone(),
                 attacker,
                 target,

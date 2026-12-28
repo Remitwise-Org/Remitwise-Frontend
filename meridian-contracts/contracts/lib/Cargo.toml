@@ -36,6 +36,7 @@ verification = ["std", "soroban", "kani", "prusti-contracts"]
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+proptest = { workspace = true }
 
 [lib]
 name = "stellar_insured_lib"

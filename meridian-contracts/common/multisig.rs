@@ -33,7 +33,7 @@ pub fn verify_multisig(env: &Env, signers: Vec<Address>, config: &AdminConfig) -
             // the invoking contract call and its arguments.
             signer.require_auth();
             seen.push_back(signer);
-            valid_count += 1;
+            valid_count = valid_count.saturating_add(1);
         }
     }
 

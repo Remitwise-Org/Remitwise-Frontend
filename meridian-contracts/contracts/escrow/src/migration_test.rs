@@ -55,22 +55,25 @@ mod migration_tests {
     fn test_migration_is_idempotent() {
         let (env, admin, contract_id) = setup();
 
-        // Migrate to V2
+        // Migrate to current version (V3)
         env.mock_all_auths();
         env.as_contract(&contract_id, || {
-            AdvancedEscrow::migrate(env.clone(), admin.clone(), StorageVersion::V2).unwrap();
+            AdvancedEscrow::migrate(env.clone(), admin.clone(), StorageVersion::current()).unwrap();
         });
 
         // Try to migrate again to same version - should succeed (idempotent)
         env.mock_all_auths();
         env.as_contract(&contract_id, || {
-            let result = AdvancedEscrow::migrate(env.clone(), admin, StorageVersion::V2);
+            let result = AdvancedEscrow::migrate(env.clone(), admin, StorageVersion::current());
             assert!(result.is_ok());
         });
 
-        // Verify version is still V2
+        // Verify version is still current
         env.as_contract(&contract_id, || {
-            assert_eq!(AdvancedEscrow::version(env.clone()), StorageVersion::V2);
+            assert_eq!(
+                AdvancedEscrow::version(env.clone()),
+                StorageVersion::current()
+            );
         });
     }
 
@@ -94,8 +97,9 @@ mod migration_tests {
     }
 
     #[test]
+    #[should_panic(expected = "unauthorized")]
     fn test_migration_requires_admin() {
-        let (env, admin, contract_id) = setup();
+        let (env, _admin, contract_id) = setup();
         let non_admin = Address::generate(&env);
 
         // Simulate V1 deployment
@@ -105,25 +109,9 @@ mod migration_tests {
                 .set(&DataKey::Version, &StorageVersion::V1);
         });
 
-        // Try to migrate as non-admin. mock_all_auths() makes require_auth pass,
-        // but require_role consults the stored role mapping: non_admin was never
-        // granted the Admin role, so the role check rejects the call.
-        let result = env.as_contract(&contract_id, || {
+        // Try to migrate as non-admin: require_role rejects with "unauthorized".
+        let _ = env.as_contract(&contract_id, || {
             AdvancedEscrow::migrate(env.clone(), non_admin.clone(), StorageVersion::V2)
-        });
-        assert!(result.is_err());
-
-        // Admin migration succeeds.
-        env.as_contract(&contract_id, || {
-            AdvancedEscrow::migrate(env.clone(), admin.clone(), StorageVersion::V2).unwrap();
-        });
-
-        // Verify version is now V2.
-        env.as_contract(&contract_id, || {
-            assert_eq!(
-                AdvancedEscrow::version(env.clone()),
-                StorageVersion::V2
-            );
         });
     }
 

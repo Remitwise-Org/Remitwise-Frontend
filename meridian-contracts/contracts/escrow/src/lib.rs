@@ -1,4 +1,6 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
+#![allow(clippy::too_many_arguments)]
 
 mod storage;
 mod types;
@@ -17,6 +19,10 @@ use soroban_sdk::token::Client as TokenClient;
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::circuit_breaker;
 use stellar_insured_lib::events::emit_event_with;
+use stellar_insured_lib::math::{
+    checked_add_i128, checked_inc_u32, checked_inc_u64, checked_mul_div, checked_sub_i128,
+    require_positive_i128,
+};
 use stellar_insured_lib::state_root::get_state_root;
 use stellar_insured_lib::{EscrowError, ValidationError};
 
@@ -114,7 +120,7 @@ impl AdvancedEscrow {
 
         require_not_paused(&env).map_err(|_| EscrowError::Unauthorized)?;
         require_non_zero_u64(property_id, "property_id").map_err(|_| EscrowError::InvalidNonce)?;
-        require_positive_amount(amount, "amount").map_err(|_| EscrowError::DepositExceedsAmount)?;
+        require_positive_amount(amount, "amount").map_err(|_| EscrowError::InvalidAmount)?;
 
         // Nonce validation for replay protection (#349)
         let current_nonce: u64 = env
@@ -122,7 +128,8 @@ impl AdvancedEscrow {
             .persistent()
             .get(&DataKey::Nonce(buyer.clone()))
             .unwrap_or(0);
-        if nonce != current_nonce + 1 {
+        let expected_nonce = checked_inc_u64(current_nonce)?;
+        if nonce != expected_nonce {
             return Err(EscrowError::InvalidNonce);
         }
         env.storage()
@@ -148,12 +155,12 @@ impl AdvancedEscrow {
                 .map_err(|_| EscrowError::TimeLockActive)?;
         }
 
-        let mut count: u64 = env
+        let count: u64 = env
             .storage()
             .instance()
             .get(&DataKey::EscrowCount)
             .unwrap_or(0);
-        count += 1;
+        let count = checked_inc_u64(count)?;
         env.storage().instance().set(&DataKey::EscrowCount, &count);
 
         let escrow_data = EscrowData {
@@ -203,7 +210,7 @@ impl AdvancedEscrow {
         depositor.require_auth();
         require_not_paused(&env).map_err(|_| EscrowError::Unauthorized)?;
         require_non_zero_u64(escrow_id, "escrow_id").map_err(|_| EscrowError::EscrowNotFound)?;
-        require_positive_amount(amount, "amount").map_err(|_| EscrowError::DepositExceedsAmount)?;
+        require_positive_amount(amount, "amount").map_err(|_| EscrowError::InvalidAmount)?;
         require_non_zero_address(&depositor).map_err(|_| EscrowError::Unauthorized)?;
 
         let mut escrow: EscrowData = env
@@ -219,10 +226,7 @@ impl AdvancedEscrow {
             return Err(EscrowError::Unauthorized);
         }
 
-        let new_deposit_total = escrow
-            .deposited_amount
-            .checked_add(amount)
-            .ok_or(EscrowError::DepositExceedsAmount)?;
+        let new_deposit_total = checked_add_i128(escrow.deposited_amount, amount)?;
         if new_deposit_total > escrow.amount {
             return Err(EscrowError::DepositExceedsAmount);
         }
@@ -292,18 +296,10 @@ impl AdvancedEscrow {
             .unwrap_or(0);
 
         let amount = escrow.deposited_amount;
-        if amount <= 0 {
-            return Err(EscrowError::DepositExceedsAmount);
-        }
+        require_positive_i128(amount)?;
 
-        let fee = amount
-            .checked_mul(fee_bps as i128)
-            .ok_or(EscrowError::DepositExceedsAmount)?
-            .checked_div(FEE_BASIS_POINTS_DENOMINATOR)
-            .ok_or(EscrowError::DepositExceedsAmount)?;
-        let net = amount
-            .checked_sub(fee)
-            .ok_or(EscrowError::DepositExceedsAmount)?;
+        let fee = checked_mul_div(amount, i128::from(fee_bps), FEE_BASIS_POINTS_DENOMINATOR)?;
+        let net = checked_sub_i128(amount, fee)?;
 
         let contract_address = env.current_contract_address();
         let token_client = TokenClient::new(&env, &escrow.token);
@@ -596,12 +592,12 @@ impl AdvancedEscrow {
             &true,
         );
 
-        let mut count: u32 = env
+        let count: u32 = env
             .storage()
             .persistent()
             .get(&DataKey::SigCount(escrow_id, approval_type))
             .unwrap_or(0);
-        count += 1;
+        let count = checked_inc_u32(count)?;
         env.storage()
             .persistent()
             .set(&DataKey::SigCount(escrow_id, approval_type), &count);

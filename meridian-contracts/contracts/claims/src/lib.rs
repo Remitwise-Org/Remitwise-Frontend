@@ -1,8 +1,10 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 
 use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env, IntoVal};
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::events::emit_event_with;
+use stellar_insured_lib::math::{checked_add_i128, checked_inc_u64, require_positive_i128};
 use stellar_insured_lib::state_root::get_state_root;
 use stellar_insured_lib::{ClaimStatus, InsuranceClaim, InsurancePolicy};
 use stellar_insured_risk_pool::RiskPoolContractClient;
@@ -85,13 +87,15 @@ impl ClaimsContract {
         access_control::grant_role(&env, &governance_contract, AccessControlRole::Governance);
     }
 
-    pub fn submit_claim(env: Env, policy_id: u64, amount: i128) -> u64 {
+    pub fn submit_claim(env: Env, policy_id: u64, amount: i128) -> Result<u64, ClaimsError> {
+        require_positive_i128(amount)?;
+
         // #381: fetch policy and validate consistency before accepting claim
         let policy_contract: Address = env
             .storage()
             .instance()
             .get(&DataKey::PolicyContract)
-            .unwrap();
+            .ok_or(ClaimsError::NotInitialized)?;
         // #407: Centralized validation via Policy contract (includes expiration check)
         let is_active: bool = env.invoke_contract(
             &policy_contract,
@@ -99,7 +103,7 @@ impl ClaimsContract {
             soroban_sdk::vec![&env, policy_id.into_val(&env)],
         );
         if !is_active {
-            panic!("Policy is not active or has expired");
+            return Err(ClaimsError::PolicyNotActive);
         }
 
         let policy: InsurancePolicy = env.invoke_contract(
@@ -108,9 +112,10 @@ impl ClaimsContract {
             soroban_sdk::vec![&env, policy_id.into_val(&env)],
         );
 
-        // Consistency check: claim amount must not exceed coverage
-        if amount <= 0 || (amount + policy.total_claimed) > policy.coverage_amount {
-            panic!("Claim amount invalid or exceeds remaining coverage");
+        // Consistency check: total_claimed + amount must not overflow or exceed coverage
+        let new_total_claimed = checked_add_i128(policy.total_claimed, amount)?;
+        if new_total_claimed > policy.coverage_amount {
+            return Err(ClaimsError::CoverageExceeded);
         }
 
         // #409: O(1) duplicate claim check — reject if an active claim already exists for this policy
@@ -119,14 +124,13 @@ impl ClaimsContract {
             .persistent()
             .has(&DataKey::PolicyActiveClaim(policy_id))
         {
-            panic!("Policy already has an active claim");
+            return Err(ClaimsError::ActiveClaimExists);
         }
 
         let claimant = policy.holder.clone();
         claimant.require_auth();
 
-        let mut counter = get_claim_counter(&env);
-        counter += 1;
+        let counter = checked_inc_u64(get_claim_counter(&env))?;
         env.storage()
             .instance()
             .set(&DataKey::ClaimCounter, &counter);
@@ -155,7 +159,7 @@ impl ClaimsContract {
             &claim,
         );
 
-        counter
+        Ok(counter)
     }
 
     pub fn start_review(env: Env, caller: Address, claim_id: u64) {

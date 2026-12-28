@@ -1,11 +1,15 @@
 #![no_std]
+#![cfg_attr(not(test), deny(clippy::arithmetic_side_effects))]
 
 use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env};
 use stellar_insured_lib::access_control::{self, AccessControlRole};
 use stellar_insured_lib::events::emit_event_with;
+use stellar_insured_lib::math::{
+    checked_add_days, checked_add_i128, checked_add_u32, checked_inc_u64, require_positive_i128,
+};
 use stellar_insured_lib::state_root::get_state_root;
 use stellar_insured_lib::{
-    InsurancePolicy, PolicyParams, PolicyPatch, PolicyStatus, PolicyType, StatusPatch,
+    InsurancePolicy, PolicyError, PolicyParams, PolicyPatch, PolicyStatus, PolicyType, StatusPatch,
 };
 
 #[contracttype]
@@ -92,6 +96,12 @@ impl PolicyContract {
         caller.require_auth();
         access_control::require_role(&env, &caller, &AccessControlRole::Admin);
 
+        require_positive_i128(coverage_amount)?;
+        require_positive_i128(premium_amount)?;
+        if duration_days == 0 {
+            return Err(PolicyError::InvalidDuration);
+        }
+
         // #609: enforce DAO-governed coverage/premium bounds.
         let params = policy_params_or_default(&env);
         if coverage_amount > params.max_coverage_amount {
@@ -101,8 +111,11 @@ impl PolicyContract {
             panic!("Premium amount below DAO-governed minimum");
         }
 
-        let mut counter = get_policy_counter(&env);
-        counter += 1;
+        let start_time = env.ledger().timestamp();
+        // Validate expiry does not overflow u64.
+        let _ = checked_add_days(start_time, duration_days)?;
+
+        let counter = checked_inc_u64(get_policy_counter(&env))?;
         env.storage()
             .instance()
             .set(&DataKey::PolicyCounter, &counter);
@@ -111,14 +124,14 @@ impl PolicyContract {
             .storage()
             .instance()
             .get(&DataKey::RiskPool)
-            .unwrap_or_else(|| panic!("Contract not initialized"));
+            .ok_or(PolicyError::NotInitialized)?;
 
         let policy = InsurancePolicy {
             policy_id: counter,
             holder: holder.clone(),
             coverage_amount,
             premium_amount,
-            start_time: env.ledger().timestamp(),
+            start_time,
             duration_days,
             policy_type,
             status: PolicyStatus::Active,
@@ -141,7 +154,7 @@ impl PolicyContract {
             ),
         );
 
-        counter
+        Ok(counter)
     }
 
     pub fn get_policy(env: Env, policy_id: u64) -> InsurancePolicy {
@@ -157,33 +170,40 @@ impl PolicyContract {
         get_policy_inner(&env, policy_id)
     }
 
-    pub fn is_active(env: Env, policy_id: u64) -> bool {
+    pub fn is_active(env: Env, policy_id: u64) -> Result<bool, PolicyError> {
         let policy = get_policy_inner(&env, policy_id);
         if policy.status != PolicyStatus::Active && policy.status != PolicyStatus::Renewed {
-            return false;
+            return Ok(false);
         }
 
         let now = env.ledger().timestamp();
-        let expiry = policy.start_time + (policy.duration_days as u64 * 86400);
-        now <= expiry
+        let expiry = checked_add_days(policy.start_time, policy.duration_days)?;
+        Ok(now <= expiry)
     }
 
-    pub fn renew_policy(env: Env, policy_id: u64, duration_days: u32) {
+    pub fn renew_policy(env: Env, policy_id: u64, duration_days: u32) -> Result<(), PolicyError> {
         let mut policy = get_policy_inner(&env, policy_id);
         policy.holder.require_auth();
 
+        if duration_days == 0 {
+            return Err(PolicyError::InvalidDuration);
+        }
+
         if policy.status != PolicyStatus::Active && policy.status != PolicyStatus::Renewed {
-            panic!("Policy not active");
+            return Err(PolicyError::PolicyNotActive);
         }
 
         // #407: Ensure policy hasn't expired before renewal
         let now = env.ledger().timestamp();
-        let expiry = policy.start_time + (policy.duration_days as u64 * 86400);
+        let expiry = checked_add_days(policy.start_time, policy.duration_days)?;
         if now > expiry {
-            panic!("Policy has expired and cannot be renewed");
+            return Err(PolicyError::PolicyExpired);
         }
 
-        policy.duration_days += duration_days;
+        let new_duration = checked_add_u32(policy.duration_days, duration_days)?;
+        // Validate extended expiry does not overflow u64.
+        let _ = checked_add_days(policy.start_time, new_duration)?;
+        policy.duration_days = new_duration;
         policy.status = PolicyStatus::Renewed;
 
         set_policy(&env, policy_id, &policy);
@@ -194,17 +214,18 @@ impl PolicyContract {
             symbol_short!("RENEWED"),
             &(policy_id, policy.holder, duration_days),
         );
+        Ok(())
     }
 
-    pub fn cancel_policy(env: Env, policy_id: u64) {
+    pub fn cancel_policy(env: Env, policy_id: u64) -> Result<(), PolicyError> {
         let mut policy = get_policy_inner(&env, policy_id);
         policy.holder.require_auth();
 
         // #407: Ensure policy hasn't expired before cancellation
         let now = env.ledger().timestamp();
-        let expiry = policy.start_time + (policy.duration_days as u64 * 86400);
+        let expiry = checked_add_days(policy.start_time, policy.duration_days)?;
         if now > expiry {
-            panic!("Policy has already expired");
+            return Err(PolicyError::PolicyExpired);
         }
 
         policy.status = PolicyStatus::Cancelled;
@@ -216,6 +237,7 @@ impl PolicyContract {
             symbol_short!("CANCELED"),
             &(policy_id, policy.holder, policy.coverage_amount),
         );
+        Ok(())
     }
 
     pub fn set_claims_contract(env: Env, caller: Address, claims_contract: Address) {
@@ -315,32 +337,36 @@ impl PolicyContract {
         );
     }
 
-    pub fn update_claimed(env: Env, policy_id: u64, amount: i128) {
+    pub fn update_claimed(env: Env, policy_id: u64, amount: i128) -> Result<(), PolicyError> {
         let claims_contract: Address = env
             .storage()
             .instance()
             .get(&DataKey::ClaimsContract)
-            .expect("Claims contract not set");
+            .ok_or(PolicyError::NotInitialized)?;
         claims_contract.require_auth();
 
-        let mut policy = get_policy_inner(&env, policy_id);
-        policy.total_claimed += amount;
+        require_positive_i128(amount)?;
 
-        if policy.total_claimed > policy.coverage_amount {
-            panic!("Total claimed exceeds coverage amount");
+        let mut policy = get_policy_inner(&env, policy_id);
+        let new_total = checked_add_i128(policy.total_claimed, amount)?;
+
+        if new_total > policy.coverage_amount {
+            return Err(PolicyError::CoverageExceeded);
         }
 
+        policy.total_claimed = new_total;
         set_policy(&env, policy_id, &policy);
+        Ok(())
     }
 
-    pub fn expire_policy(env: Env, policy_id: u64) {
+    pub fn expire_policy(env: Env, policy_id: u64) -> Result<(), PolicyError> {
         let mut policy = get_policy_inner(&env, policy_id);
 
         let now = env.ledger().timestamp();
-        let expiry = policy.start_time + (policy.duration_days as u64 * 86400);
+        let expiry = checked_add_days(policy.start_time, policy.duration_days)?;
 
         if now < expiry {
-            panic!("Policy not yet expired");
+            return Err(PolicyError::PolicyNotExpired);
         }
 
         policy.status = PolicyStatus::Expired;
@@ -352,13 +378,14 @@ impl PolicyContract {
             symbol_short!("EXPIRED"),
             &(policy_id, policy.holder),
         );
+        Ok(())
     }
 
     pub fn get_stats(env: Env) -> u64 {
         get_policy_counter(&env)
     }
 
-    pub fn update_cl(env: Env, policy_id: u64, amount: i128) {
+    pub fn update_cl(env: Env, policy_id: u64, amount: i128) -> Result<(), PolicyError> {
         Self::update_claimed(env, policy_id, amount)
     }
 }
@@ -701,5 +728,96 @@ mod tests {
                 PolicyType::Standard,
             );
         });
+    }
+
+    #[test]
+    fn test_update_claimed_rejects_non_positive_overflow_and_excess() {
+        let (env, contract, _admin, risk) = setup();
+        let governance = Address::generate(&env);
+        let claims = Address::generate(&env);
+        let holder = Address::generate(&env);
+        seed_policy(&env, &contract, &governance, &holder, &risk, i128::MAX - 5);
+
+        env.as_contract(&contract, || {
+            env.storage()
+                .instance()
+                .set(&DataKey::ClaimsContract, &claims);
+        });
+
+        assert_eq!(
+            env.as_contract(&contract, || {
+                PolicyContract::update_claimed(env.clone(), 1, 0)
+            }),
+            Err(PolicyError::InvalidAmount)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                PolicyContract::update_claimed(env.clone(), 1, -100)
+            }),
+            Err(PolicyError::InvalidAmount)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                PolicyContract::update_claimed(env.clone(), 1, 10)
+            }),
+            Err(PolicyError::ArithmeticOverflow)
+        );
+
+        seed_policy(&env, &contract, &governance, &holder, &risk, 800);
+        assert_eq!(
+            env.as_contract(&contract, || {
+                PolicyContract::update_claimed(env.clone(), 1, 201)
+            }),
+            Err(PolicyError::CoverageExceeded)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                PolicyContract::update_claimed(env.clone(), 1, 200)
+            }),
+            Ok(())
+        );
+        env.as_contract(&contract, || {
+            assert_eq!(PolicyContract::get_policy(env.clone(), 1).total_claimed, 1000);
+        });
+    }
+
+    #[test]
+    fn test_renew_and_is_active_reject_overflow() {
+        let (env, contract, _admin, risk) = setup();
+        let governance = Address::generate(&env);
+        let holder = Address::generate(&env);
+        seed_policy(&env, &contract, &governance, &holder, &risk, 0);
+
+        assert_eq!(
+            env.as_contract(&contract, || {
+                PolicyContract::renew_policy(env.clone(), 1, 0)
+            }),
+            Err(PolicyError::InvalidDuration)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                PolicyContract::renew_policy(env.clone(), 1, u32::MAX)
+            }),
+            Err(PolicyError::ArithmeticOverflow)
+        );
+
+        // Seed a policy whose start_time + duration_days * 86400 overflows u64.
+        env.as_contract(&contract, || {
+            let mut p = PolicyContract::get_policy(env.clone(), 1);
+            p.start_time = u64::MAX - 10;
+            p.duration_days = 1;
+            set_policy(&env, 1, &p);
+        });
+
+        assert_eq!(
+            env.as_contract(&contract, || { PolicyContract::is_active(env.clone(), 1) }),
+            Err(PolicyError::ArithmeticOverflow)
+        );
+        assert_eq!(
+            env.as_contract(&contract, || {
+                PolicyContract::renew_policy(env.clone(), 1, 1)
+            }),
+            Err(PolicyError::ArithmeticOverflow)
+        );
     }
 }
